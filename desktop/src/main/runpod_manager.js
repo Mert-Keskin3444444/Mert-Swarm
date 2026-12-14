@@ -1,0 +1,169 @@
+/**
+ * RunPod GraphQL API yöneticisi.
+ * Pod başlat / durdur / sil / yeniden-aç işlemlerini yapar.
+ * Tüm işlemler main process'te çalışır — renderer hiç token görmez.
+ */
+const https = require("https");
+
+const GQL_URL = "https://api.runpod.io/graphql";
+
+function gqlRequest(apiKey, query, variables = {}) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify({ query, variables });
+    const req = https.request(
+      {
+        hostname: "api.runpod.io",
+        path: "/graphql",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          Authorization: `Bearer ${apiKey}`,
+        },
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (d) => (data += d));
+        res.on("end", () => {
+          try {
+            const json = JSON.parse(data);
+            if (json.errors) reject(new Error(json.errors[0].message));
+            else resolve(json.data);
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on("error", reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+/** Hesaptaki tüm pod'ları listele */
+async function listPods(apiKey) {
+  const data = await gqlRequest(apiKey, `
+    query { myself { pods {
+      id name desiredStatus runtime { uptimeInSeconds gpus { id gpuUtilPercent } }
+    } } }
+  `);
+  return data.myself.pods;
+}
+
+/** Pod durumu: RUNNING / EXITED */
+async function getPodStatus(apiKey, podId) {
+  const data = await gqlRequest(apiKey, `
+    query($id: String!) { pod(input: { podId: $id }) {
+      id desiredStatus runtime { uptimeInSeconds }
+    } }
+  `, { id: podId });
+  return data.pod;
+}
+
+/** Pod'u başlat (EXITED → RUNNING) */
+async function startPod(apiKey, podId) {
+  const data = await gqlRequest(apiKey, `
+    mutation($id: String!, $gpuCount: Int!) {
+      podResume(input: { podId: $id, gpuCount: $gpuCount }) {
+        id desiredStatus
+      }
+    }
+  `, { id: podId, gpuCount: 1 });
+  return data.podResume;
+}
+
+/** Pod'u durdur (RUNNING → EXITED, $0/saat) */
+async function stopPod(apiKey, podId) {
+  const data = await gqlRequest(apiKey, `
+    mutation($id: String!) { podStop(input: { podId: $id }) { id desiredStatus } }
+  `, { id: podId });
+  return data.podStop;
+}
+
+/** Pod'u tamamen sil */
+async function terminatePod(apiKey, podId) {
+  const data = await gqlRequest(apiKey, `
+    mutation($id: String!) { podTerminate(input: { podId: $id }) }
+  `, { id: podId });
+  return data.podTerminate;
+}
+
+/**
+ * Yeni A40 pod aç (kalıcı volume ile).
+ * @param {string} volumeId  - esp5gmxb9r
+ * @param {string} startCmd  - /workspace/mert-swarm/runpod/baslat.sh
+ */
+async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
+  const data = await gqlRequest(apiKey, `
+    mutation($input: PodFindAndDeployOnDemandInput!) {
+      podFindAndDeployOnDemand(input: $input) {
+        id name desiredStatus
+      }
+    }
+  `, {
+    input: {
+      name: "mert-swarm",
+      imageName: "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04",
+      gpuTypeId: "NVIDIA A40",
+      cloudType: "SECURE",
+      startSsh: false,
+      ports,
+      volumeId,
+      containerDiskInGb: 50,
+      volumeInGb: 600,
+      minVcpuCount: 4,
+      minMemoryInGb: 16,
+      dockerArgs: "",
+      env: [],
+      containerStartCommand: startCmd,
+    },
+  });
+  return data.podFindAndDeployOnDemand;
+}
+
+/**
+ * Ana mantık: exe açılınca çağrılır.
+ * 1. Mevcut pod'u bul
+ * 2. EXITED ise başlat
+ * 3. GPU yoksa eski pod'u sil + yeni aç
+ * 4. Pod ID'sini kaydet (config'e)
+ */
+async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus) {
+  onStatus("Pod durumu kontrol ediliyor…");
+  const pods = await listPods(apiKey);
+  const existing = pods.find(
+    (p) => p.name === "mert-swarm" || p.id === volumeId
+  );
+
+  if (existing) {
+    if (existing.desiredStatus === "RUNNING") {
+      onStatus("Pod zaten çalışıyor.");
+      return existing.id;
+    }
+    // EXITED → başlat
+    onStatus("Pod başlatılıyor…");
+    try {
+      await startPod(apiKey, existing.id);
+      return existing.id;
+    } catch (err) {
+      if (err.message.includes("insufficient") || err.message.includes("capacity")) {
+        onStatus("GPU yetersiz — eski pod siliniyor, yenisi açılıyor…");
+        await terminatePod(apiKey, existing.id);
+        // Yeni pod aç
+        const newPod = await createPod(apiKey, { volumeId, startCmd });
+        onStatus(`Yeni pod açıldı: ${newPod.id}`);
+        return newPod.id;
+      }
+      throw err;
+    }
+  } else {
+    // Hiç pod yok
+    onStatus("Pod bulunamadı — yeni A40 açılıyor…");
+    const newPod = await createPod(apiKey, { volumeId, startCmd });
+    onStatus(`Pod açıldı: ${newPod.id}`);
+    return newPod.id;
+  }
+}
+
+module.exports = { ensurePodRunning, stopPod, getPodStatus, listPods };

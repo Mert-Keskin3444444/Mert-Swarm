@@ -6,7 +6,7 @@
 # =============================================================================
 set -euo pipefail
 
-REPO_URL="https://github.com/mert/Mert-Swarm.git"   # → kendi URL'inle değiştir
+REPO_URL="https://github.com/Mert-Keskin3444444/Mert-Swarm.git"
 WORKSPACE="/workspace/mert-swarm"
 LLM_DIR="/workspace/llm"
 VENV="$WORKSPACE/.venv"
@@ -66,6 +66,11 @@ source "$VENV/bin/activate"
 export LLM_BASE_URL="http://localhost:8000"
 export LLM_MODEL="Qwen/Qwen2.5-Coder-32B-Instruct-AWQ"
 export UI_DIST="$WORKSPACE/frontend/dist"
+# Auto-sleep: RUNPOD_API_KEY ve RUNPOD_POD_ID ortam değişkenlerini ayarla
+# (RunPod konteynerinde $RUNPOD_POD_ID otomatik gelir)
+export RUNPOD_POD_ID="${RUNPOD_POD_ID:-}"
+export RUNPOD_API_KEY="${RUNPOD_API_KEY:-}"
+export IDLE_TIMEOUT_SEC="${IDLE_TIMEOUT_SEC:-1800}"
 
 uvicorn backend.api.app:app \
   --host 0.0.0.0 \

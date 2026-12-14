@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from backend.agents.engine import SwarmEngine
 from backend.agents.roles import AgentRole
+from backend.auto_sleep import idle_watcher, touch
 from backend.db.database import init_db
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8000")
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
     global engine
     await init_db()
     engine = SwarmEngine(LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)
+    asyncio.create_task(idle_watcher())
     yield
     if engine:
         await engine.close()
@@ -87,6 +89,7 @@ class ChatRequest(BaseModel):
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest):
+    touch()
     try:
         role = AgentRole(req.role)
     except ValueError:
@@ -110,6 +113,7 @@ async def websocket_endpoint(websocket: WebSocket):
     try:
         while True:
             raw = await websocket.receive_text()
+            touch()
             msg = json.loads(raw)
             if msg.get("type") == "chat":
                 try:

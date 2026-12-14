@@ -1,127 +1,228 @@
 /**
- * MertSwarm.exe — İnce istemci kabuğu.
- * Tüm işlem (vLLM, ajanlar, UI) RunPod'da çalışır.
- * Bu .exe sadece RunPod URL'ini bir Electron penceresinde açar.
- * RunPod her güncellenince burada ekstra kurulum gerekmez.
+ * MertSwarm.exe — İnce istemci kabuğu + Auto-Wake / Auto-Sleep
+ *
+ * Açılış  → Pod'u başlat → /health 200 olana kadar bekle → Ana UI aç
+ * Kapanış → podStop gönder (çift güvenlik: backend'de 30dk idle timer da var)
  */
-const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
-const path  = require("path");
-const fs    = require("fs");
-const https = require("https");
+const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const path   = require("path");
+const fs     = require("fs");
+const https  = require("https");
+const http   = require("http");
+const { ensurePodRunning, stopPod } = require("./runpod_manager");
 
-// Ayar dosyası: %APPDATA%\MertSwarm\config.json
+// ── Config ──────────────────────────────────────────────────────────────
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
 
 function loadConfig() {
-  try {
-    return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
-  } catch {
-    return { runpodUrl: "", lastConnected: null };
-  }
+  try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); }
+  catch { return { runpodApiKey: "", volumeId: "esp5gmxb9r", podId: "", runpodUrl: "", stopOnClose: true }; }
 }
-
-function saveConfig(cfg) {
+function saveConfig(c) {
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(c, null, 2));
 }
 
-// RunPod URL'inin erişilebilir olup olmadığını kontrol et
-function checkUrl(url) {
+const START_CMD = "/workspace/mert-swarm/runpod/baslat.sh";
+const BACKEND_PORT = 7779;
+const HEALTH_TIMEOUT_MS = 5 * 60 * 1000; // 5 dakika bekle
+
+let cfg         = loadConfig();
+let mainWindow  = null;
+let loadWin     = null;
+let podId       = cfg.podId || null;
+let isQuitting  = false;
+
+// ── Yardımcı: HTTP GET ──────────────────────────────────────────────────
+function httpGet(url, timeoutMs = 5000) {
   return new Promise((resolve) => {
     try {
-      const u = new URL(url);
-      const mod = u.protocol === "https:" ? https : require("http");
-      const req = mod.get(url + "/health", { timeout: 5000 }, (res) => {
-        resolve(res.statusCode < 500);
-      });
+      const mod = url.startsWith("https") ? https : http;
+      const req = mod.get(url, { timeout: timeoutMs }, (res) => resolve(res.statusCode === 200));
       req.on("error", () => resolve(false));
       req.on("timeout", () => { req.destroy(); resolve(false); });
     } catch { resolve(false); }
   });
 }
 
-let mainWindow;
-let cfg = loadConfig();
-
-function createWindow(url) {
-  mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 600,
-    backgroundColor: "#0d1117",
-    titleBarStyle: "hidden",
-    titleBarOverlay: {
-      color: "#161b22",
-      symbolColor: "#8b949e",
-      height: 32,
-    },
-    webPreferences: {
-      nodeIntegration: false,
-      contextIsolation: true,
-      preload: path.join(__dirname, "preload.js"),
-    },
-    icon: path.join(__dirname, "../../assets/icon.ico"),
-  });
-
-  mainWindow.loadURL(url);
-
-  // Dış linkleri tarayıcıda aç
-  mainWindow.webContents.setWindowOpenHandler(({ url: u }) => {
-    shell.openExternal(u);
-    return { action: "deny" };
-  });
+/** /health 200 dönene kadar bekle (max HEALTH_TIMEOUT_MS) */
+async function waitForHealth(url) {
+  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (await httpGet(`${url}/health`)) return true;
+    await new Promise(r => setTimeout(r, 4000));
+  }
+  return false;
 }
 
-function showSetupWindow() {
-  const setup = new BrowserWindow({
-    width: 520,
-    height: 320,
-    resizable: false,
+// ── Yükleme penceresi ───────────────────────────────────────────────────
+function createLoadingWindow() {
+  loadWin = new BrowserWindow({
+    width: 460, height: 440, resizable: false,
+    backgroundColor: "#0d1117",
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: "#0d1117", symbolColor: "#484f58", height: 32 },
+    webPreferences: { nodeIntegration: false, contextIsolation: true,
+      preload: path.join(__dirname, "preload.js") },
+  });
+  loadWin.loadFile(path.join(__dirname, "loading.html"));
+}
+
+function sendLoadingStep(step, done = false) {
+  if (!loadWin || loadWin.isDestroyed()) return;
+  loadWin.webContents.executeJavaScript(
+    `window.dispatchEvent(new CustomEvent("swarm-step", { detail: ${JSON.stringify({ step, done })} }))`
+  ).catch(() => {});
+}
+
+function sendLoadingStatus(message) {
+  if (!loadWin || loadWin.isDestroyed()) return;
+  loadWin.webContents.executeJavaScript(
+    `window.dispatchEvent(new CustomEvent("swarm-status", { detail: ${JSON.stringify({ message })} }))`
+  ).catch(() => {});
+}
+
+function sendLoadingError(message) {
+  if (!loadWin || loadWin.isDestroyed()) return;
+  loadWin.webContents.executeJavaScript(
+    `window.dispatchEvent(new CustomEvent("swarm-error", { detail: ${JSON.stringify({ message })} }))`
+  ).catch(() => {});
+}
+
+// ── Ana UI penceresi ────────────────────────────────────────────────────
+function createMainWindow(url) {
+  mainWindow = new BrowserWindow({
+    width: 1400, height: 900, minWidth: 1024, minHeight: 600,
     backgroundColor: "#0d1117",
     titleBarStyle: "hidden",
     titleBarOverlay: { color: "#161b22", symbolColor: "#8b949e", height: 32 },
-    webPreferences: {
-      nodeIntegration: false,
-      contextIsolation: true,
-      preload: path.join(__dirname, "preload.js"),
-    },
+    webPreferences: { nodeIntegration: false, contextIsolation: true,
+      preload: path.join(__dirname, "preload.js") },
+    show: false,
   });
-  setup.loadFile(path.join(__dirname, "setup.html"));
-  return setup;
+  mainWindow.loadURL(url);
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.show();
+    if (loadWin && !loadWin.isDestroyed()) loadWin.close();
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url: u }) => {
+    shell.openExternal(u); return { action: "deny" };
+  });
 }
 
-app.whenReady().then(async () => {
-  // Kaydedilmiş URL varsa direkt bağlan
-  if (cfg.runpodUrl) {
-    const ok = await checkUrl(cfg.runpodUrl);
-    if (ok) {
-      createWindow(cfg.runpodUrl);
-      return;
-    }
+// ── Kurulum penceresi (ilk çalıştırma) ─────────────────────────────────
+function createSetupWindow() {
+  const win = new BrowserWindow({
+    width: 520, height: 380, resizable: false,
+    backgroundColor: "#0d1117",
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: "#161b22", symbolColor: "#8b949e", height: 32 },
+    webPreferences: { nodeIntegration: false, contextIsolation: true,
+      preload: path.join(__dirname, "preload.js") },
+  });
+  win.loadFile(path.join(__dirname, "setup.html"));
+}
+
+// ── Auto-Wake ana akışı ─────────────────────────────────────────────────
+async function autoWakeAndConnect(onRetry = false) {
+  if (!onRetry) createLoadingWindow();
+
+  const { runpodApiKey, volumeId, runpodUrl } = cfg;
+
+  // API key yoksa → kurulum ekranı
+  if (!runpodApiKey) {
+    if (loadWin && !loadWin.isDestroyed()) loadWin.close();
+    createSetupWindow();
+    return;
   }
-  // URL yok veya erişilemiyor → kurulum ekranı
-  showSetupWindow();
+
+  try {
+    // Adım 1: Pod başlat
+    sendLoadingStep("pod");
+    podId = await ensurePodRunning(
+      runpodApiKey,
+      volumeId,
+      START_CMD,
+      (msg) => sendLoadingStatus(msg)
+    );
+    cfg.podId = podId;
+    saveConfig(cfg);
+    sendLoadingStep("pod", true);
+
+    // RunPod proxy URL'i oluştur (kayıtlı URL varsa kullan, yoksa üret)
+    const backendUrl = cfg.runpodUrl || `https://${podId}-${BACKEND_PORT}.proxy.runpod.net`;
+
+    // Adım 2: vLLM + backend hazır olana kadar bekle
+    sendLoadingStep("vllm");
+    sendLoadingStatus("vLLM + 12 ajan başlatılıyor (1-3 dakika)…");
+    const healthy = await waitForHealth(backendUrl);
+    if (!healthy) throw new Error("Sunucu 5 dakika içinde yanıt vermedi. Pod loglarını kontrol edin.");
+    sendLoadingStep("vllm", true);
+
+    // Adım 3: Bağlan
+    sendLoadingStep("connect");
+    sendLoadingStatus("Bağlanıyor…");
+    cfg.runpodUrl = backendUrl;
+    saveConfig(cfg);
+
+    await new Promise(r => setTimeout(r, 800));
+    sendLoadingStep("connect", true);
+    createMainWindow(backendUrl);
+
+  } catch (err) {
+    sendLoadingError(err.message || String(err));
+  }
+}
+
+// ── Auto-Sleep: kapanışta pod durdur ───────────────────────────────────
+async function handleQuit(stopPodOnClose) {
+  if (!stopPodOnClose || !podId || !cfg.runpodApiKey) return;
+  try {
+    await stopPod(cfg.runpodApiKey, podId);
+    console.log(`[auto-sleep] Pod ${podId} durduruldu.`);
+  } catch (e) {
+    console.error("[auto-sleep] Pod durdurulamadı:", e.message);
+  }
+}
+
+// ── App olayları ────────────────────────────────────────────────────────
+app.whenReady().then(() => autoWakeAndConnect());
+
+app.on("before-quit", async (e) => {
+  if (isQuitting) return;
+  isQuitting = true;
+  e.preventDefault();
+  await handleQuit(cfg.stopOnClose !== false);
+  app.exit(0);
 });
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-// IPC: URL kaydet ve bağlan
-ipcMain.handle("connect", async (_, url) => {
-  const ok = await checkUrl(url);
-  if (!ok) return { ok: false, error: "Sunucuya ulaşılamıyor. Pod açık mı?" };
-  cfg.runpodUrl = url;
-  cfg.lastConnected = new Date().toISOString();
+// ── IPC ─────────────────────────────────────────────────────────────────
+ipcMain.handle("get-config", () => ({
+  ...cfg,
+  runpodApiKey: cfg.runpodApiKey ? "***" : "",  // token'ı renderer'a verme
+}));
+
+ipcMain.handle("save-settings", (_, data) => {
+  if (data.runpodApiKey && data.runpodApiKey !== "***") cfg.runpodApiKey = data.runpodApiKey;
+  if (data.volumeId)   cfg.volumeId   = data.volumeId;
+  if (data.runpodUrl)  cfg.runpodUrl  = data.runpodUrl;
+  if (typeof data.stopOnClose === "boolean") cfg.stopOnClose = data.stopOnClose;
   saveConfig(cfg);
-  createWindow(url);
-  // Kurulum penceresini kapat
-  BrowserWindow.getAllWindows()
-    .filter(w => w !== mainWindow)
-    .forEach(w => w.close());
   return { ok: true };
 });
 
-ipcMain.handle("get-config", () => cfg);
+ipcMain.handle("connect", async (_, { apiKey, volumeId, runpodUrl }) => {
+  if (apiKey)     cfg.runpodApiKey = apiKey;
+  if (volumeId)   cfg.volumeId     = volumeId;
+  if (runpodUrl)  cfg.runpodUrl    = runpodUrl;
+  saveConfig(cfg);
+  await autoWakeAndConnect(true);
+  return { ok: true };
+});
+
+ipcMain.handle("retry", () => autoWakeAndConnect(true));
 ipcMain.on("open-external", (_, url) => shell.openExternal(url));

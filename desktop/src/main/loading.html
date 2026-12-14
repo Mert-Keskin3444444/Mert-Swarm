@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8"/>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d1117; color: #e6edf3;
+      font-family: -apple-system, "Segoe UI", sans-serif;
+      display: flex; align-items: center; justify-content: center;
+      height: 100vh; flex-direction: column; gap: 32px;
+      user-select: none;
+    }
+    .logo { font-size: 48px; }
+    h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.5px; }
+    .steps { display: flex; flex-direction: column; gap: 10px; width: 320px; }
+    .step {
+      display: flex; align-items: center; gap: 12px;
+      padding: 10px 14px;
+      background: #161b22; border: 1px solid #30363d;
+      border-radius: 8px; font-size: 13px;
+      transition: all 0.3s;
+    }
+    .step.active  { border-color: #388bfd; color: #e6edf3; }
+    .step.done    { border-color: #3fb950; color: #3fb950; }
+    .step.pending { color: #484f58; }
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+      background: #30363d; transition: background 0.3s;
+    }
+    .step.active  .dot { background: #388bfd; animation: pulse 1s infinite; }
+    .step.done    .dot { background: #3fb950; }
+    .step.pending .dot { background: #30363d; }
+    @keyframes pulse {
+      0%,100% { opacity:1; transform:scale(1); }
+      50% { opacity:0.5; transform:scale(0.8); }
+    }
+    .status-line {
+      font-size: 11px; color: #8b949e; text-align: center;
+      min-height: 20px; font-family: "JetBrains Mono", monospace;
+    }
+    .error-box {
+      background: #2d1b1b; border: 1px solid #f85149;
+      border-radius: 8px; padding: 12px 16px;
+      font-size: 12px; color: #f85149; max-width: 320px;
+      text-align: center; display: none;
+    }
+    button {
+      padding: 8px 20px; background: #1f6feb; border: none;
+      color: #fff; border-radius: 6px; cursor: pointer;
+      font-size: 13px; display: none;
+    }
+    button:hover { background: #388bfd; }
+  </style>
+</head>
+<body>
+  <div class="logo">⚡</div>
+  <h1>Mert Swarm</h1>
+  <div class="steps">
+    <div class="step pending" id="s1"><div class="dot"></div>Pod açılıyor</div>
+    <div class="step pending" id="s2"><div class="dot"></div>vLLM + 12 Ajan hazırlanıyor</div>
+    <div class="step pending" id="s3"><div class="dot"></div>Arayüze bağlanılıyor</div>
+  </div>
+  <div class="status-line" id="status">Başlatılıyor…</div>
+  <div class="error-box" id="errBox"></div>
+  <button id="retryBtn" onclick="window.swarm.retry()">Yeniden Dene</button>
+
+  <script>
+    const steps = { pod: "s1", vllm: "s2", connect: "s3" };
+
+    window.addEventListener("swarm-step", (e) => {
+      const { step, done } = e.detail;
+      const el = document.getElementById(steps[step]);
+      if (!el) return;
+      // Önceki aktif'leri pasif yap
+      document.querySelectorAll(".step.active").forEach(s => {
+        if (s !== el) { s.className = "step done"; }
+      });
+      el.className = done ? "step done" : "step active";
+    });
+
+    window.addEventListener("swarm-status", (e) => {
+      document.getElementById("status").textContent = e.detail.message;
+    });
+
+    window.addEventListener("swarm-error", (e) => {
+      document.getElementById("errBox").style.display = "block";
+      document.getElementById("errBox").textContent = e.detail.message;
+      document.getElementById("retryBtn").style.display = "inline-block";
+      document.getElementById("status").textContent = "Hata oluştu.";
+    });
+  </script>
+</body>
+</html>
