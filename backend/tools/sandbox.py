@@ -3,6 +3,15 @@ import asyncio
 from pathlib import Path
 
 
+def _is_within(target: Path, root: Path) -> bool:
+    """target, root'un kendisi ya da gerçek bir alt yolu mu (prefix-bypass yok)."""
+    try:
+        target.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 class ToolResult:
     def __init__(self, ok: bool, output: str, exit_code: int = 0):
         self.ok = ok
@@ -17,7 +26,7 @@ async def list_files(path: str, worktree_root: str) -> ToolResult:
     """Güvenli dosya listeleme — worktree dışına çıkamaz."""
     root = Path(worktree_root).resolve()
     target = (root / path).resolve()
-    if not str(target).startswith(str(root)):
+    if not _is_within(target, root):
         return ToolResult(False, "Erişim reddedildi: worktree dışı yol.", 1)
     if not target.exists():
         return ToolResult(False, f"Yol bulunamadı: {path}", 1)
@@ -29,7 +38,7 @@ async def list_files(path: str, worktree_root: str) -> ToolResult:
 async def read_file(path: str, worktree_root: str) -> ToolResult:
     root = Path(worktree_root).resolve()
     target = (root / path).resolve()
-    if not str(target).startswith(str(root)):
+    if not _is_within(target, root):
         return ToolResult(False, "Erişim reddedildi.", 1)
     if not target.is_file():
         return ToolResult(False, f"Dosya bulunamadı: {path}", 1)
@@ -44,7 +53,7 @@ async def write_file(path: str, content: str, worktree_root: str) -> ToolResult:
     """Atomik yazım: önce .tmp'ye yaz, sonra rename."""
     root = Path(worktree_root).resolve()
     target = (root / path).resolve()
-    if not str(target).startswith(str(root)):
+    if not _is_within(target, root):
         return ToolResult(False, "Erişim reddedildi.", 1)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
@@ -69,7 +78,7 @@ async def run_command(
     if worktree_root:
         root = Path(worktree_root).resolve()
         work_dir = Path(cwd).resolve()
-        if not str(work_dir).startswith(str(root)):
+        if not _is_within(work_dir, root):
             return ToolResult(False, "cwd worktree dışı.", 1)
     try:
         proc = await asyncio.create_subprocess_exec(

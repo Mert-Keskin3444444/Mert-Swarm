@@ -9,11 +9,18 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    Header,
+    HTTPException,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.agents.engine import SwarmEngine
 from backend.agents.roles import AgentRole
@@ -23,6 +30,15 @@ from backend.db.database import init_db
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8000")
 LLM_MODEL    = os.getenv("LLM_MODEL",    "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ")
 LLM_API_KEY  = os.getenv("LLM_API_KEY",  "dummy")
+
+# Opsiyonel erişim koruması: set edilirse /api/* ve /ws bu anahtarı ister.
+# Boşsa (varsayılan) herkese açık kalır — geriye dönük uyumluluk için.
+MERT_SWARM_API_KEY = os.getenv("MERT_SWARM_API_KEY", "")
+
+
+def _check_api_key(key: str | None) -> None:
+    if MERT_SWARM_API_KEY and key != MERT_SWARM_API_KEY:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Geçersiz API anahtarı.")
 
 # React build çıktısı: /workspace/mert-swarm/frontend/dist
 UI_DIST = Path(os.getenv("UI_DIST", "/workspace/mert-swarm/frontend/dist"))
@@ -76,7 +92,8 @@ async def health():
 
 
 @app.get("/agents/status")
-async def agents_status():
+async def agents_status(x_api_key: str | None = Header(default=None)):
+    _check_api_key(x_api_key)
     if not engine:
         return {"error": "engine not ready"}
     return engine.get_status_snapshot()
@@ -84,11 +101,12 @@ async def agents_status():
 
 class ChatRequest(BaseModel):
     role: str = "koordinator"
-    message: str
+    message: str = Field(..., max_length=32000)
 
 
 @app.post("/api/chat")
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, x_api_key: str | None = Header(default=None)):
+    _check_api_key(x_api_key)
     touch()
     try:
         role = AgentRole(req.role)
@@ -102,20 +120,27 @@ async def chat(req: ChatRequest):
 # ── WebSocket ─────────────────────────────────────────────────────────────
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
+async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
+    if MERT_SWARM_API_KEY and api_key != MERT_SWARM_API_KEY:
+        await websocket.close(code=4401, reason="Geçersiz API anahtarı.")
+        return
     await websocket.accept()
     _ws_clients.append(websocket)
-    if engine:
-        await websocket.send_json({
-            "type": "status_update",
-            "data": engine.get_status_snapshot(),
-        })
     try:
+        if engine:
+            await websocket.send_json({
+                "type": "status_update",
+                "data": engine.get_status_snapshot(),
+            })
         while True:
             raw = await websocket.receive_text()
             touch()
-            msg = json.loads(raw)
-            if msg.get("type") == "chat":
+            try:
+                msg = json.loads(raw)
+            except (ValueError, TypeError) as exc:
+                await websocket.send_json({"type": "error", "message": f"Geçersiz JSON: {exc}"})
+                continue
+            if msg.get("type") == "chat" and "message" in msg:
                 try:
                     role = AgentRole(msg.get("role", "koordinator"))
                 except ValueError:
@@ -128,6 +153,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"type": "stream_end", "full": full})
                 await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
     except WebSocketDisconnect:
+        pass
+    finally:
         if websocket in _ws_clients:
             _ws_clients.remove(websocket)
 
