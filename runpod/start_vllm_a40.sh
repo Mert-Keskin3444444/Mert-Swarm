@@ -38,6 +38,10 @@ exec python3 -m vllm.entrypoints.openai.api_server \
   --max-model-len   32768 \
   --enable-auto-tool-choice \
   --tool-call-parser hermes \
+  --enforce-eager \
   --host            0.0.0.0 \
   --port            "$PORT" \
   --served-model-name "$(basename $MODEL)"
+  # --enforce-eager: CUDA graph derlemesini atlar, soguk baslangicta ~30-60sn kazandirir
+  # (pod her kapanip acildiginda model GPU'ya yeniden yuklenmek zorunda, bu kacinilmaz;
+  #  ama derleme adimini atlayarak bu sureyi kisaltiyoruz)
