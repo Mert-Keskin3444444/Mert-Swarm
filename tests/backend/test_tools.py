@@ -78,3 +78,62 @@ async def test_run_command_timeout(tmp_worktree):
     )
     assert not result.ok
     assert result.exit_code == 124
+
+
+@pytest.mark.asyncio
+async def test_list_files_sibling_dir_prefix_bypass(tmp_path):
+    """worktree_root adını önek olarak paylaşan kardeş dizin reddedilmeli."""
+    root = tmp_path / "work"
+    root.mkdir()
+    sibling = tmp_path / "work-evil"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("gizli")
+    result = await list_files(f"../{sibling.name}", str(root))
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_read_file_sibling_dir_prefix_bypass(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    sibling = tmp_path / "work-evil"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("gizli")
+    result = await read_file(f"../{sibling.name}/secret.txt", str(root))
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_write_file_sibling_dir_prefix_bypass(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    sibling = tmp_path / "work-evil"
+    sibling.mkdir()
+    result = await write_file(f"../{sibling.name}/hack.txt", "hack", str(root))
+    assert not result.ok
+    assert not (sibling / "hack.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_run_command_cwd_sibling_dir_prefix_bypass(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    sibling = tmp_path / "work-evil"
+    sibling.mkdir()
+    result = await run_command(
+        ["python", "-c", "print('leak')"],
+        cwd=str(sibling),
+        worktree_root=str(root),
+    )
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_run_command_no_worktree_root(tmp_worktree):
+    """worktree_root verilmediğinde cwd doğrulaması atlanır ama komut yine çalışır (bilinen, kabul edilmiş davranış)."""
+    result = await run_command(
+        ["python", "-c", "print('exit0')"],
+        cwd=tmp_worktree,
+    )
+    assert result.ok
+    assert "exit0" in result.output
