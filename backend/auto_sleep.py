@@ -15,12 +15,14 @@ IDLE_TIMEOUT_SEC = int(os.getenv("IDLE_TIMEOUT_SEC", "1800"))  # 30 dk
 RUNPOD_API_URL   = "https://api.runpod.io/graphql"
 
 _last_activity = time.time()
+_stopped = False
 
 
 def touch():
     """Her WebSocket mesajı veya /api/chat isteğinde çağrılır."""
-    global _last_activity
+    global _last_activity, _stopped
     _last_activity = time.time()
+    _stopped = False  # Yeni aktivite: watcher'ı tekrar etkinleştir.
 
 
 async def _stop_pod(api_key: str, pod_id: str) -> None:
@@ -51,18 +53,18 @@ async def idle_watcher():
         log.warning("[auto-sleep] RUNPOD_API_KEY veya RUNPOD_POD_ID eksik — idle watcher devre dışı.")
         return
 
+    global _stopped
     log.info("[auto-sleep] Başladı. Timeout=%ds, pod=%s", IDLE_TIMEOUT_SEC, pod_id)
-    stopped = False
     while True:
         await asyncio.sleep(60)
-        if stopped:
+        if _stopped:
             continue
         idle_sec = time.time() - _last_activity
         if idle_sec >= IDLE_TIMEOUT_SEC:
             log.warning("[auto-sleep] %d saniye idle — pod durduruluyor…", idle_sec)
             try:
                 await _stop_pod(api_key, pod_id)
-                stopped = True
-                log.info("[auto-sleep] Pod durduruldu, watcher pasif moda geçti.")
+                _stopped = True
+                log.info("[auto-sleep] Pod durduruldu, watcher pasif moda geçti (yeni aktivite gelirse tekrar etkinleşir).")
             except Exception as exc:  # noqa: BLE001
                 log.error("[auto-sleep] Pod durdurulamadı, 60s sonra tekrar denenecek: %s", exc)

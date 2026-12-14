@@ -85,7 +85,8 @@ async def health():
 
 
 @app.get("/agents/status")
-async def agents_status():
+async def agents_status(x_api_key: str | None = Header(default=None)):
+    _check_api_key(x_api_key)
     if not engine:
         return {"error": "engine not ready"}
     return engine.get_status_snapshot()
