@@ -2,10 +2,12 @@ name: Build Windows Installer
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'desktop/**'
+    tags: ["v*.*.*"]
   workflow_dispatch: {}
+
+concurrency:
+  group: build-installer-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
