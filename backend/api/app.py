@@ -1,0 +1,139 @@
+"""
+FastAPI backend — hem REST/WebSocket API hem de React UI serve eder.
+Thin client (MertSwarm.exe) bu sunucuya bağlanır; UI güncellemeleri
+otomatik olarak yansır — exe'de değişiklik gerekmez.
+"""
+import asyncio
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from backend.agents.engine import SwarmEngine
+from backend.agents.roles import AgentRole
+from backend.db.database import init_db
+
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8000")
+LLM_MODEL    = os.getenv("LLM_MODEL",    "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ")
+LLM_API_KEY  = os.getenv("LLM_API_KEY",  "dummy")
+
+# React build çıktısı: /workspace/mert-swarm/frontend/dist
+UI_DIST = Path(os.getenv("UI_DIST", "/workspace/mert-swarm/frontend/dist"))
+
+engine: SwarmEngine | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global engine
+    await init_db()
+    engine = SwarmEngine(LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)
+    yield
+    if engine:
+        await engine.close()
+
+
+app = FastAPI(title="Mert Swarm", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# React UI statik dosyaları — /workspace/mert-swarm/frontend/dist
+if UI_DIST.exists():
+    app.mount("/assets", StaticFiles(directory=str(UI_DIST / "assets")), name="assets")
+
+_ws_clients: list[WebSocket] = []
+
+
+async def broadcast(data: dict):
+    dead = []
+    for ws in _ws_clients:
+        try:
+            await ws.send_json(data)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        if ws in _ws_clients:
+            _ws_clients.remove(ws)
+
+
+# ── REST API ──────────────────────────────────────────────────────────────
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "engine": engine is not None}
+
+
+@app.get("/agents/status")
+async def agents_status():
+    if not engine:
+        return {"error": "engine not ready"}
+    return engine.get_status_snapshot()
+
+
+class ChatRequest(BaseModel):
+    role: str = "koordinator"
+    message: str
+
+
+@app.post("/api/chat")
+async def chat(req: ChatRequest):
+    try:
+        role = AgentRole(req.role)
+    except ValueError:
+        role = AgentRole.COORDINATOR
+    reply = await engine.dispatch(role, req.message)
+    await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
+    return {"role": role.value, "reply": reply}
+
+
+# ── WebSocket ─────────────────────────────────────────────────────────────
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    _ws_clients.append(websocket)
+    if engine:
+        await websocket.send_json({
+            "type": "status_update",
+            "data": engine.get_status_snapshot(),
+        })
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            msg = json.loads(raw)
+            if msg.get("type") == "chat":
+                try:
+                    role = AgentRole(msg.get("role", "koordinator"))
+                except ValueError:
+                    role = AgentRole.COORDINATOR
+                await websocket.send_json({"type": "stream_start", "role": role.value})
+                full = ""
+                async for chunk in engine.stream_dispatch(role, msg["message"]):
+                    full += chunk
+                    await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+                await websocket.send_json({"type": "stream_end", "full": full})
+                await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
+    except WebSocketDisconnect:
+        if websocket in _ws_clients:
+            _ws_clients.remove(websocket)
+
+
+# ── React UI catch-all (SPA) ──────────────────────────────────────────────
+
+@app.get("/{full_path:path}")
+async def serve_ui(full_path: str):
+    """API olmayan her path → React SPA index.html döndür."""
+    index = UI_DIST / "index.html"
+    if index.exists():
+        return FileResponse(str(index))
+    return {"error": "UI build bulunamadı. `npm run build` çalıştırın.", "path": str(UI_DIST)}

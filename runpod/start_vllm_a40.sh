@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# =============================================================================
+# start_vllm_a40.sh — A40 48GB için vLLM sunucusu
+# Model: Qwen/Qwen2.5-Coder-32B-Instruct-AWQ (~20GB VRAM)
+# İsteğe bağlı 2. model: DeepSeek-R1-Distill-Qwen-32B-AWQ
+# =============================================================================
+set -euo pipefail
+
+MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
+MODEL_DIR="/workspace/llm/$(basename $MODEL)"
+PORT=8000
+MAX_SEQS=16
+
+echo "[vLLM] Model: $MODEL"
+echo "[vLLM] Port:  $PORT"
+echo "[vLLM] Max parallel sequences: $MAX_SEQS"
+
+# Model indir (yoksa)
+if [ ! -d "$MODEL_DIR" ]; then
+  echo "[vLLM] Model indiriliyor → $MODEL_DIR"
+  mkdir -p "$MODEL_DIR"
+  pip install -q huggingface_hub[cli]
+  huggingface-cli download "$MODEL" --local-dir "$MODEL_DIR"
+fi
+
+# vLLM kur (yoksa)
+if ! python3 -c "import vllm" 2>/dev/null; then
+  echo "[vLLM] vLLM kuruluyor..."
+  pip install -q vllm
+fi
+
+echo "[vLLM] Sunucu başlatılıyor..."
+exec python3 -m vllm.entrypoints.openai.api_server \
+  --model           "$MODEL_DIR" \
+  --quantization    awq_marlin \
+  --dtype           auto \
+  --max-num-seqs    "$MAX_SEQS" \
+  --max-model-len   32768 \
+  --enable-auto-tool-choice \
+  --tool-call-parser hermes \
+  --host            0.0.0.0 \
+  --port            "$PORT" \
+  --served-model-name "$(basename $MODEL)"

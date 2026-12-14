@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Node
+node_modules/
+frontend/dist/
+desktop/release/
+desktop/dist/
+
+# DB
+backend/db/swarm.db
+
+# Env
+.env
+.env.*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# vLLM / model weights
+/workspace/llm/
+
+# Editor
+.vscode/
+.idea/
+*.swp

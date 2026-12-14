@@ -1,0 +1,38 @@
+{
+  "name": "mert-swarm-desktop",
+  "version": "0.1.0",
+  "description": "MertSwarm.exe — ince istemci kabuğu (tüm işlem RunPod'da)",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start":       "electron .",
+    "build":       "electron-builder --win",
+    "build:check": "node -e \"require('./src/main/main.js')\" || true",
+    "pack":        "electron-builder --dir"
+  },
+  "author": "Mert",
+  "license": "MIT",
+  "devDependencies": {
+    "electron":         "^31.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId":       "com.mert.swarm",
+    "productName": "MertSwarm",
+    "win": {
+      "target": "portable",
+      "icon":   "assets/icon.ico"
+    },
+    "files": [
+      "src/main/**/*",
+      "assets/**/*",
+      "node_modules/**/*"
+    ],
+    "directories": {
+      "buildResources": "assets",
+      "output":         "release"
+    },
+    "portable": {
+      "artifactName": "MertSwarm.exe"
+    }
+  }
+}

@@ -1,0 +1,159 @@
+"""12-ajan paralel çalıştırma motoru."""
+import asyncio
+import json
+import time
+import uuid
+from typing import AsyncIterator
+
+import httpx
+
+from backend.agents.roles import AGENTS, AgentDef, AgentRole
+from backend.db.database import create_task, get_pending_messages, send_message, update_task
+
+
+class LLMClient:
+    """OpenAI-uyumlu LLM istemcisi (vLLM veya API)."""
+
+    def __init__(self, base_url: str, api_key: str = "dummy", model: str = ""):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self._client = httpx.AsyncClient(
+            base_url=self.base_url,
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            timeout=300.0,
+        )
+
+    async def chat(
+        self,
+        messages: list[dict],
+        stream: bool = False,
+        tools: list[dict] | None = None,
+    ) -> dict | AsyncIterator[str]:
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "stream": stream,
+        }
+        if tools:
+            payload["tools"] = tools
+        resp = await self._client.post("/v1/chat/completions", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    async def stream_chat(self, messages: list[dict]) -> AsyncIterator[str]:
+        payload = {"model": self.model, "messages": messages, "stream": True}
+        async with self._client.stream("POST", "/v1/chat/completions", json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if line.startswith("data: ") and line != "data: [DONE]":
+                    data = json.loads(line[6:])
+                    delta = data["choices"][0].get("delta", {}).get("content", "")
+                    if delta:
+                        yield delta
+
+    async def close(self):
+        await self._client.aclose()
+
+
+class AgentRunner:
+    """Tek bir ajanın çalışma döngüsü."""
+
+    def __init__(self, role: AgentRole, llm: LLMClient):
+        self.defn: AgentDef = AGENTS[role]
+        self.llm = llm
+        self.history: list[dict] = [
+            {"role": "system", "content": self.defn.system_prompt}
+        ]
+        self._status = "idle"
+        self._current_task: str | None = None
+
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @property
+    def current_task(self) -> str | None:
+        return self._current_task
+
+    async def run_task(self, task_id: str, prompt: str) -> str:
+        self._status = "working"
+        self._current_task = prompt[:60]
+        await update_task(task_id, "running")
+        self.history.append({"role": "user", "content": prompt})
+        try:
+            resp = await self.llm.chat(self.history)
+            reply = resp["choices"][0]["message"]["content"]
+            self.history.append({"role": "assistant", "content": reply})
+            await update_task(task_id, "done", result=reply)
+            return reply
+        except Exception as e:
+            await update_task(task_id, "failed", result=str(e))
+            raise
+        finally:
+            self._status = "idle"
+            self._current_task = None
+
+    async def stream_task(self, prompt: str) -> AsyncIterator[str]:
+        self._status = "streaming"
+        self.history.append({"role": "user", "content": prompt})
+        full = ""
+        try:
+            async for chunk in self.llm.stream_chat(self.history):
+                full += chunk
+                yield chunk
+            self.history.append({"role": "assistant", "content": full})
+        finally:
+            self._status = "idle"
+
+
+class SwarmEngine:
+    """12 ajanı yöneten ana motor."""
+
+    def __init__(self, llm_base_url: str, model: str, api_key: str = "dummy"):
+        self.llm = LLMClient(llm_base_url, api_key, model)
+        self.agents: dict[AgentRole, AgentRunner] = {}
+        self._init_agents()
+
+    def _init_agents(self):
+        for role in AgentRole:
+            self.agents[role] = AgentRunner(role, self.llm)
+
+    def get_status_snapshot(self) -> dict:
+        """Sağ panele gönderilecek anlık durum."""
+        working, review, waiting, idle = [], [], [], []
+        for role, runner in self.agents.items():
+            entry = {
+                "role": role.value,
+                "display_name": AGENTS[role].display_name,
+                "task": runner.current_task,
+            }
+            if runner.status == "working" or runner.status == "streaming":
+                working.append(entry)
+            elif runner.status == "review":
+                review.append(entry)
+            elif runner.status == "waiting":
+                waiting.append(entry)
+            else:
+                idle.append(entry)
+        return {
+            "working": working,
+            "review": review,
+            "waiting": waiting,
+            "idle": idle,
+            "timestamp": time.time(),
+        }
+
+    async def dispatch(self, role: AgentRole, prompt: str) -> str:
+        """Görevi ilgili ajana gönder."""
+        task_id = await create_task(role.value, prompt[:80], {"prompt": prompt})
+        runner = self.agents[role]
+        return await runner.run_task(task_id, prompt)
+
+    async def stream_dispatch(self, role: AgentRole, prompt: str) -> AsyncIterator[str]:
+        runner = self.agents[role]
+        async for chunk in runner.stream_task(prompt):
+            yield chunk
+
+    async def close(self):
+        await self.llm.close()
