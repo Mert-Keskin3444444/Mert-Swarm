@@ -1,5 +1,4 @@
 """SQLite görev tahtası ve mesaj kuyruğu."""
-import asyncio
 import json
 import time
 from pathlib import Path
@@ -61,7 +60,7 @@ async def init_db():
         await db.commit()
 
 
-async def create_task(agent: str, title: str, payload: dict = None) -> str:
+async def create_task(agent: str, title: str, payload: dict | None = None) -> str:
     import uuid
     task_id = str(uuid.uuid4())
     now = time.time()

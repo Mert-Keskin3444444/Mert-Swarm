@@ -1,5 +1,5 @@
 """12 ajan tanımları ve sistem promptları."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 
 

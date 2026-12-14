@@ -61,7 +61,7 @@ async def broadcast(data: dict):
     for ws in _ws_clients:
         try:
             await ws.send_json(data)
-        except Exception:
+        except Exception:  # noqa: BLE001
             dead.append(ws)
     for ws in dead:
         if ws in _ws_clients:

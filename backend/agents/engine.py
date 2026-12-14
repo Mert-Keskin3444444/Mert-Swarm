@@ -1,14 +1,12 @@
 """12-ajan paralel çalıştırma motoru."""
-import asyncio
 import json
 import time
-import uuid
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 import httpx
 
 from backend.agents.roles import AGENTS, AgentDef, AgentRole
-from backend.db.database import create_task, get_pending_messages, send_message, update_task
+from backend.db.database import create_task, update_task
 
 
 class LLMClient:

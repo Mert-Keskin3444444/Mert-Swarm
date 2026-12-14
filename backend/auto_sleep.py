@@ -59,7 +59,7 @@ async def idle_watcher():
             log.warning("[auto-sleep] %d saniye idle — pod durduruluyor…", idle_sec)
             try:
                 await _stop_pod(api_key, pod_id)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 log.error("[auto-sleep] Pod durdurulamadı: %s", exc)
             # Backend'i de kapat
             raise SystemExit(0)

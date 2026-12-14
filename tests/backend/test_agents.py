@@ -1,9 +1,10 @@
 """Ajan motoru unit testleri — mock LLM ile."""
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from backend.agents.roles import AgentRole, AGENTS
-from backend.agents.engine import SwarmEngine, AgentRunner, LLMClient
+import pytest
+
+from backend.agents.engine import AgentRunner, SwarmEngine
+from backend.agents.roles import AGENTS, AgentRole
 
 
 def test_all_12_agents_defined():
@@ -28,7 +29,7 @@ def test_only_pr_merge_can_merge():
 @pytest.mark.asyncio
 async def test_swarm_status_snapshot():
     """Durum snapshot'ı doğru yapıda döndürülmeli."""
-    with patch("backend.agents.engine.LLMClient") as MockLLM:
+    with patch("backend.agents.engine.LLMClient"):
         engine = SwarmEngine("http://localhost:8000", "test-model")
         snapshot = engine.get_status_snapshot()
         assert "working" in snapshot
