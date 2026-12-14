@@ -52,14 +52,17 @@ async def idle_watcher():
         return
 
     log.info("[auto-sleep] Başladı. Timeout=%ds, pod=%s", IDLE_TIMEOUT_SEC, pod_id)
+    stopped = False
     while True:
         await asyncio.sleep(60)
+        if stopped:
+            continue
         idle_sec = time.time() - _last_activity
         if idle_sec >= IDLE_TIMEOUT_SEC:
             log.warning("[auto-sleep] %d saniye idle — pod durduruluyor…", idle_sec)
             try:
                 await _stop_pod(api_key, pod_id)
+                stopped = True
+                log.info("[auto-sleep] Pod durduruldu, watcher pasif moda geçti.")
             except Exception as exc:  # noqa: BLE001
-                log.error("[auto-sleep] Pod durdurulamadı: %s", exc)
-            # Backend'i de kapat
-            raise SystemExit(0)
+                log.error("[auto-sleep] Pod durdurulamadı, 60s sonra tekrar denenecek: %s", exc)
