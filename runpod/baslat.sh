@@ -4,7 +4,7 @@
 # Kullanım: bash /workspace/mert-swarm/runpod/baslat.sh
 # Pod silinip yenisi açılsa bile sadece bunu çalıştırmak yeterli.
 # =============================================================================
-set -euo pipefail
+set +e  # hataları yakala ama durma
 
 REPO_URL="https://github.com/Mert-Keskin3444444/Mert-Swarm.git"
 WORKSPACE="/workspace/mert-swarm"
@@ -35,12 +35,15 @@ pip install --quiet -r "$WORKSPACE/backend/requirements.txt"
 # 3. Node.js / npm (UI build)
 echo "[3/6] UI build kontrol ediliyor..."
 if ! command -v node &>/dev/null; then
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null 2>&1
-  apt-get install -y nodejs >/dev/null 2>&1
+  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+  apt-get install -y nodejs
+fi
+if ! command -v npm &>/dev/null; then
+  apt-get install -y npm
 fi
 cd "$WORKSPACE/frontend"
-npm ci --silent
-npm run build
+npm install --prefer-offline || npm install
+npm run build || echo "[UYARI] UI build başarısız, devam ediliyor..."
 cd "$WORKSPACE"
 echo "    UI build hazır → $WORKSPACE/frontend/dist"
 
