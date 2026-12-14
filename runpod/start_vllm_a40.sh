@@ -16,10 +16,10 @@ echo "[vLLM] Port:  $PORT"
 echo "[vLLM] Max parallel sequences: $MAX_SEQS"
 
 # Model indir (yoksa)
-if [ ! -d "$MODEL_DIR" ]; then
+if [ ! -f "$MODEL_DIR/config.json" ]; then
   echo "[vLLM] Model indiriliyor → $MODEL_DIR"
   mkdir -p "$MODEL_DIR"
-  pip install -q huggingface_hub[cli]
+  pip install -q "huggingface_hub[cli]"
   huggingface-cli download "$MODEL" --local-dir "$MODEL_DIR"
 fi
 
