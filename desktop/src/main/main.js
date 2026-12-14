@@ -123,14 +123,38 @@ function createSetupWindow() {
   win.loadFile(path.join(__dirname, "setup.html"));
 }
 
+// ── Direkt URL bağlantısı (API key yok, pod zaten elle/harici yönetiliyor) ──
+async function connectDirectByUrl(url, setupWin) {
+  const healthy = await httpGet(`${url}/health`) || await httpGet(url);
+  if (!healthy) {
+    return { ok: false, error: "Sunucuya ulaşılamadı. Pod açık mı ve adres doğru mu kontrol et." };
+  }
+  cfg.runpodUrl = url;
+  saveConfig(cfg);
+  createMainWindow(url);
+  if (setupWin && !setupWin.isDestroyed()) setupWin.close();
+  return { ok: true };
+}
+
 // ── Auto-Wake ana akışı ─────────────────────────────────────────────────
 async function autoWakeAndConnect(onRetry = false) {
   if (!onRetry) createLoadingWindow();
 
   const { runpodApiKey, volumeId, runpodUrl } = cfg;
 
-  // API key yoksa → kurulum ekranı
+  // API key yoksa ama kayıtlı URL varsa → direkt o URL'e bağlanmayı dene (loading ekranı üzerinden)
   if (!runpodApiKey) {
+    if (runpodUrl) {
+      try {
+        sendLoadingStep("connect");
+        const healthy = await waitForHealth(runpodUrl);
+        if (healthy) {
+          sendLoadingStep("connect", true);
+          createMainWindow(runpodUrl);
+          return;
+        }
+      } catch { /* aşağıda kurulum ekranına düşülecek */ }
+    }
     if (loadWin && !loadWin.isDestroyed()) loadWin.close();
     createSetupWindow();
     return;
@@ -215,13 +239,28 @@ ipcMain.handle("save-settings", (_, data) => {
   return { ok: true };
 });
 
-ipcMain.handle("connect", async (_, { apiKey, volumeId, runpodUrl }) => {
-  if (apiKey)     cfg.runpodApiKey = apiKey;
-  if (volumeId)   cfg.volumeId     = volumeId;
-  if (runpodUrl)  cfg.runpodUrl    = runpodUrl;
-  saveConfig(cfg);
-  await autoWakeAndConnect(true);
-  return { ok: true };
+ipcMain.handle("connect", async (event, payload) => {
+  // setup.html bare bir URL string gönderiyor; eski API (obje) de desteklensin.
+  const isPlainUrl = typeof payload === "string";
+  const url = isPlainUrl ? payload : payload?.runpodUrl;
+  const apiKey = isPlainUrl ? undefined : payload?.apiKey;
+  const volumeId = isPlainUrl ? undefined : payload?.volumeId;
+
+  if (apiKey)   cfg.runpodApiKey = apiKey;
+  if (volumeId) cfg.volumeId     = volumeId;
+
+  if (apiKey) {
+    // API key verildi: tam Auto-Wake akışını kullan (pod yönetimi dahil).
+    if (url) cfg.runpodUrl = url;
+    saveConfig(cfg);
+    await autoWakeAndConnect(true);
+    return { ok: true };
+  }
+
+  // API key yok, sadece URL verildi: doğrudan bağlan, yeni pencere açma.
+  if (!url) return { ok: false, error: "URL boş olamaz." };
+  const setupWin = BrowserWindow.getFocusedWindow();
+  return await connectDirectByUrl(url, setupWin);
 });
 
 ipcMain.handle("retry", () => autoWakeAndConnect(true));
