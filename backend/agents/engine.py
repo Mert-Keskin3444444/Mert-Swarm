@@ -1,4 +1,5 @@
 """12-ajan paralel çalıştırma motoru."""
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
@@ -7,6 +8,8 @@ import httpx
 
 from backend.agents.roles import AGENTS, AgentDef, AgentRole
 from backend.db.database import create_task, update_task
+
+MAX_HISTORY_MESSAGES = 40  # sistem promptu hariç, user+assistant çiftleri
 
 
 class LLMClient:
@@ -65,6 +68,15 @@ class AgentRunner:
         ]
         self._status = "idle"
         self._current_task: str | None = None
+        self._lock = asyncio.Lock()
+
+    def _trim_history(self) -> None:
+        """Sistem promptunu koru, geri kalanı MAX_HISTORY_MESSAGES ile sınırla (vLLM context limiti aşılmasın)."""
+        system_msg = self.history[0]
+        rest = self.history[1:]
+        if len(rest) > MAX_HISTORY_MESSAGES:
+            rest = rest[-MAX_HISTORY_MESSAGES:]
+        self.history = [system_msg, *rest]
 
     @property
     def status(self) -> str:
@@ -75,34 +87,38 @@ class AgentRunner:
         return self._current_task
 
     async def run_task(self, task_id: str, prompt: str) -> str:
-        self._status = "working"
-        self._current_task = prompt[:60]
-        await update_task(task_id, "running")
-        self.history.append({"role": "user", "content": prompt})
-        try:
-            resp = await self.llm.chat(self.history)
-            reply = resp["choices"][0]["message"]["content"]
-            self.history.append({"role": "assistant", "content": reply})
-            await update_task(task_id, "done", result=reply)
-            return reply
-        except Exception as e:
-            await update_task(task_id, "failed", result=str(e))
-            raise
-        finally:
-            self._status = "idle"
-            self._current_task = None
+        async with self._lock:
+            self._status = "working"
+            self._current_task = prompt[:60]
+            await update_task(task_id, "running")
+            self.history.append({"role": "user", "content": prompt})
+            self._trim_history()
+            try:
+                resp = await self.llm.chat(self.history)
+                reply = resp["choices"][0]["message"]["content"]
+                self.history.append({"role": "assistant", "content": reply})
+                await update_task(task_id, "done", result=reply)
+                return reply
+            except Exception as e:
+                await update_task(task_id, "failed", result=str(e))
+                raise
+            finally:
+                self._status = "idle"
+                self._current_task = None
 
     async def stream_task(self, prompt: str) -> AsyncIterator[str]:
-        self._status = "streaming"
-        self.history.append({"role": "user", "content": prompt})
-        full = ""
-        try:
-            async for chunk in self.llm.stream_chat(self.history):
-                full += chunk
-                yield chunk
-            self.history.append({"role": "assistant", "content": full})
-        finally:
-            self._status = "idle"
+        async with self._lock:
+            self._status = "streaming"
+            self.history.append({"role": "user", "content": prompt})
+            self._trim_history()
+            full = ""
+            try:
+                async for chunk in self.llm.stream_chat(self.history):
+                    full += chunk
+                    yield chunk
+                self.history.append({"role": "assistant", "content": full})
+            finally:
+                self._status = "idle"
 
 
 class SwarmEngine:
