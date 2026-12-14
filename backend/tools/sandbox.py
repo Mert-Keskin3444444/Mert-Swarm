@@ -83,7 +83,7 @@ async def run_command(
         )
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             proc.kill()
             return ToolResult(False, f"Zaman aşımı ({timeout}s).", 124)
         output = stdout.decode("utf-8", errors="replace")
