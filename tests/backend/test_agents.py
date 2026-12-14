@@ -29,7 +29,9 @@ def test_only_pr_merge_can_merge():
 @pytest.mark.asyncio
 async def test_swarm_status_snapshot():
     """Durum snapshot'ı doğru yapıda döndürülmeli."""
-    with patch("backend.agents.engine.LLMClient"):
+    mock_client = MagicMock()
+    mock_client.close = AsyncMock()
+    with patch("backend.agents.engine.LLMClient", return_value=mock_client):
         engine = SwarmEngine("http://localhost:8000", "test-model")
         snapshot = engine.get_status_snapshot()
         assert "working" in snapshot

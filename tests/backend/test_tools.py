@@ -45,7 +45,7 @@ async def test_read_file_not_found(tmp_worktree):
 async def test_write_file_atomic(tmp_worktree):
     result = await write_file("output.txt", "merhaba dünya", tmp_worktree)
     assert result.ok
-    content = Path(tmp_worktree, "output.txt").read_text()
+    content = Path(tmp_worktree, "output.txt").read_text(encoding="utf-8")
     assert content == "merhaba dünya"
     # .tmp dosyası kalmamalı
     assert not Path(tmp_worktree, "output.txt.tmp").exists()
