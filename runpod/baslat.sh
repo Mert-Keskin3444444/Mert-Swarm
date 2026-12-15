@@ -155,7 +155,7 @@ else
   # dizinler (venv, çalışma zamanı logları, build çıktıları, .env) hariç
   # tutuluyor.
   BRANCH="$(git -C "$WORKSPACE" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
-  if git -C "$WORKSPACE" fetch origin "$BRANCH"; then
+  if git -C "$WORKSPACE" fetch --no-tags --quiet origin "$BRANCH"; then
     git -C "$WORKSPACE" reset --hard "origin/$BRANCH"
     git -C "$WORKSPACE" clean -fd \
       -e .env -e '.env.*' -e .venv -e .swarm_runtime \
