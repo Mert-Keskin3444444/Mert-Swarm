@@ -101,6 +101,47 @@ def test_health_vllm_stage_is_none_when_log_file_missing(monkeypatch):
     assert resp.json()["vllm_stage"] is None
 
 
+def test_health_vllm_stage_prefers_error_line_over_later_status_line(tmp_path, monkeypatch):
+    # v1.1.6 — mert'in canlı bulgusu: vLLM çökünce vllm_stage sadece
+    # supervisor'ın "yeniden denenecek" satırını gösteriyordu, GERÇEK hatayı
+    # (ModuleNotFoundError vb.) değil. Artık en son hata/traceback satırı,
+    # ondan sonra gelen durum satırlarına tercih ediliyor.
+    log_file = tmp_path / "vllm.log"
+    log_file.write_text(
+        "ModuleNotFoundError: No module named 'vllm'\n"
+        "=== [vLLM supervisor] süreç sonlandı (exit=1) ===\n"
+        "=== [vLLM supervisor] 40s sonra yeniden denenecek ===\n"
+    )
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", str(log_file))
+    with TestClient(app_module.app) as client:
+        resp = client.get("/health")
+    assert "ModuleNotFoundError" in resp.json()["vllm_stage"]
+
+
+def test_api_vllm_logs_fails_closed_without_key(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        resp = client.get("/api/vllm/logs")
+    assert resp.status_code == 503
+
+
+def test_api_vllm_logs_returns_tail_and_redacts_secrets(tmp_path, monkeypatch):
+    log_file = tmp_path / "vllm.log"
+    secret = "b" * 32
+    log_file.write_text(f"line 1\nline 2\napi_key={secret}\n")
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", str(log_file))
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app) as client:
+        resp = client.get("/api/vllm/logs", headers={"x-api-key": "gizli-anahtar"})
+    assert resp.status_code == 200
+    lines = resp.json()["lines"]
+    assert lines[0] == "line 1"
+    assert secret not in lines[-1]
+    assert "[redacted]" in lines[-1]
+
+
 @pytest.mark.asyncio
 async def test_vllm_readiness_watcher_sets_true_on_200(monkeypatch):
     monkeypatch.setattr(app_module, "_vllm_ready", False)

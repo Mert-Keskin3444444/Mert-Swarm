@@ -49,21 +49,37 @@ VLLM_LOG_PATH = os.getenv("VLLM_LOG_PATH", "")
 _SECRET_PATTERN = re.compile(r"[A-Za-z0-9_\-]{24,}")
 
 
-def _read_vllm_stage() -> str | None:
-    """vllm.log'un son anlamlı satırını, olası secret/token değerleri
-    redakte edilmiş halde döner (masaüstü loading ekranı için)."""
+_ERROR_MARKERS = ("error", "traceback", "exception")
+
+
+def _read_vllm_log_tail(max_lines: int = 200) -> list[str]:
     if not VLLM_LOG_PATH:
-        return None
+        return []
     try:
         with open(VLLM_LOG_PATH, encoding="utf-8", errors="ignore") as f:
-            lines = f.readlines()
+            return f.readlines()[-max_lines:]
     except OSError:
-        return None
-    for line in reversed(lines[-200:]):
+        return []
+
+
+def _read_vllm_stage() -> str | None:
+    """vllm.log'un durumunu özetler (masaüstü loading ekranı için), olası
+    secret/token değerleri redakte edilmiş halde. Son satırlarda bir hata/
+    traceback görünüyorsa (çökme teşhisi için en değerli bilgi) onu, yoksa
+    supervisor'ın son anlamlı satırını döner."""
+    lines = _read_vllm_log_tail()
+    last_meaningful = None
+    for line in reversed(lines):
         stripped = line.strip()
-        if stripped:
+        if not stripped:
+            continue
+        if last_meaningful is None:
+            last_meaningful = stripped
+        if any(marker in stripped.lower() for marker in _ERROR_MARKERS):
             return _SECRET_PATTERN.sub("[redacted]", stripped)[:300]
-    return None
+    if last_meaningful is None:
+        return None
+    return _SECRET_PATTERN.sub("[redacted]", last_meaningful)[:300]
 
 # Erişim koruması: /api/* ve /ws için ZORUNLU, bkz. backend/api/auth.py
 # (MERT_SWARM_API_KEY + check_api_key — tüm router'lar bunu kullanır, kendi
@@ -158,6 +174,18 @@ async def health():
         "vllm_ready": _vllm_ready,
         "vllm_stage": _read_vllm_stage(),
     }
+
+
+@app.get("/api/vllm/logs")
+async def vllm_logs(x_api_key: str | None = Header(default=None)):
+    """vllm.log'un son satırlarını döner (secret redakte edilmiş) — vLLM
+    neden başlamadığını/çöktüğünü hızlıca teşhis etmek için."""
+    _check_api_key(x_api_key)
+    lines = [
+        _SECRET_PATTERN.sub("[redacted]", line.rstrip("\n"))
+        for line in _read_vllm_log_tail(50)
+    ]
+    return {"lines": lines}
 
 
 @app.get("/agents/status")
