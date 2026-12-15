@@ -2,6 +2,8 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from backend.api import app as app_module
 
@@ -24,3 +26,75 @@ async def test_lifespan_registers_tools_and_wires_engine_into_swarm_tools():
             mock_register_all.assert_called_once()
             mock_set_engine.assert_called_once_with(mock_engine)
             assert app_module.engine is mock_engine
+
+
+# ── API anahtarı: fail-closed davranış (güvenlik açığı kapatma) ───────────
+
+def test_check_api_key_rejects_everything_when_unset(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "")
+    with pytest.raises(HTTPException) as exc:
+        app_module._check_api_key(None)
+    assert exc.value.status_code == 503
+    with pytest.raises(HTTPException):
+        app_module._check_api_key("herhangi-bir-değer")
+
+
+def test_check_api_key_rejects_wrong_key_when_set(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with pytest.raises(HTTPException) as exc:
+        app_module._check_api_key("yanlış")
+    assert exc.value.status_code == 401
+    with pytest.raises(HTTPException):
+        app_module._check_api_key(None)
+
+
+def test_check_api_key_accepts_correct_key_when_set(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    app_module._check_api_key("gizli-anahtar")  # exception atmamalı
+
+
+def test_agents_status_endpoint_fails_closed_without_key(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        resp = client.get("/agents/status")
+    assert resp.status_code == 503
+
+
+def test_agents_status_endpoint_requires_correct_key_when_set(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        rejected = client.get("/agents/status", headers={"x-api-key": "wrong"})
+        accepted = client.get("/agents/status", headers={"x-api-key": "gizli-anahtar"})
+    assert rejected.status_code == 401
+    assert accepted.status_code == 200
+
+
+def test_websocket_rejects_connection_when_key_unset(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "")
+    client = TestClient(app_module.app)
+    with pytest.raises(Exception), client.websocket_connect("/ws"):  # noqa: B017
+        pass
+
+
+def test_websocket_rejects_wrong_key(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with pytest.raises(Exception), client.websocket_connect("/ws?api_key=wrong"):  # noqa: B017
+        pass
+
+
+def test_websocket_accepts_correct_key(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "status_update"
+
+
+def test_desktop_update_route_is_intentionally_unauthenticated(monkeypatch):
+    """Bilinçli açık uç: /api/desktop/latest, _check_api_key'den geçmez —
+    kendi GITHUB_RELEASE_TOKEN kontrolünü kendi yapar (403/503 farklı sebepten)."""
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        resp = client.get("/api/desktop/latest/MertSwarmSetup.exe")
+    assert "MERT_SWARM_API_KEY" not in resp.text

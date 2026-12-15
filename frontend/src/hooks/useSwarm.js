@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 
-// Aynı sunucudan geldiği için relative path yeterli
-const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+// Aynı sunucudan geldiği için relative path yeterli.
+// MERT_SWARM_API_KEY set edilmişse backend /ws'yi reddeder (fail-closed) —
+// anahtar sayfa URL'ine ?api_key=... olarak eklenerek buraya taşınır
+// (RunPod proxy URL'i zaten aynı şekilde bir "bilen erişir" sırrı).
+const _apiKey = new URLSearchParams(location.search).get("api_key") || "";
+const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${
+  _apiKey ? `?api_key=${encodeURIComponent(_apiKey)}` : ""
+}`;
 
 export function useSwarm() {
   const [agentStatus, setAgentStatus] = useState({ working:[], review:[], waiting:[], idle:[] });
