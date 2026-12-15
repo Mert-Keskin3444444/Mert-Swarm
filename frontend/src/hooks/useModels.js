@@ -50,8 +50,17 @@ const _MOCK_MODELS = [
 ];
 const _MOCK_DISK_FREE_GB = 312;
 
-async function _fetchJson(url, opts) {
-  const resp = await fetch(url, opts);
+// useSwarm.js'teki WS bağlantısıyla aynı desen: backend fail-closed (PR #43)
+// olduğundan x-api-key her /api/models* isteğine eklenmezse 401/503 alınır
+// ve hook sessizce mock'a düşer — gerçek backend'e bağlıyken bile hep sahte
+// liste görünür. Anahtar sayfa URL'inden (?api_key=...) okunur.
+const _API_KEY = new URLSearchParams(location.search).get("api_key") || "";
+
+async function _fetchJson(url, opts = {}) {
+  const resp = await fetch(url, {
+    ...opts,
+    headers: { ...(_API_KEY ? { "x-api-key": _API_KEY } : {}), ...(opts.headers || {}) },
+  });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   return resp.json();
 }
