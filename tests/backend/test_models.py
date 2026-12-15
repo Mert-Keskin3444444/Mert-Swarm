@@ -27,6 +27,10 @@ def _reset_active_model(monkeypatch):
     monkeypatch.setattr(models_module, "_active_model_id", "qwen2.5-coder-32b-awq")
 
 
+async def _noop_vllm_watcher() -> None:
+    return None
+
+
 def _headers():
     return {"x-api-key": API_KEY}
 
@@ -38,6 +42,11 @@ def test_list_models_requires_api_key():
 
 
 def test_list_models_returns_catalog_and_active_model(monkeypatch):
+    # Gerçek _vllm_readiness_watcher() localhost:8000'e bağlanamayınca hemen
+    # _vllm_ready'i False'a çeker — bu testin aşağıda ayarladığı True'yu ezip
+    # CI'da flaky/deterministik kırmızıya yol açıyordu (bkz. test_app.py'deki
+    # aynı deseni izleyen test_health_reports_vllm_ready_true_once_watcher_sets_it).
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
     monkeypatch.setattr(models_module.vllm_manager, "is_downloaded", lambda repo: False)
     monkeypatch.setattr(models_module, "_disk_free_gb", lambda: 123.4)
     with TestClient(app_module.app) as client:
