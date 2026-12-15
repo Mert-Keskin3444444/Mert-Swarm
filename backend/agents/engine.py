@@ -53,6 +53,15 @@ class DelegationCycleError(Exception):
     """delegate_to_agent zaten aktif olan bir role devretmeye çalışıldığında fırlatılır."""
 
 
+class MaxToolIterationsError(Exception):
+    """Bir görev MAX_TOOL_ITERATIONS turunda da tool-calling'i bitiremediğinde
+    fırlatılır (sonsuz döngü koruması). Önceden run_task/stream_task bunu sade
+    bir metin olarak dönüp/akıtıyordu — /api/chat 200 OK + başarılı gibi
+    görünen bir cevap, /ws ise bunu normal stream_chunk'a karıştırıyordu.
+    TimeoutError/DelegationCycleError ile AYNI muameleyi görmesi için
+    (bkz. backend/api/app.py, PR #36) artık bir exception olarak fırlatılır."""
+
+
 @asynccontextmanager
 async def _delegation_guard(role: AgentRole):
     """`dispatch()` ve `stream_dispatch()`'in PAYLAŞTIĞI döngü tespiti + zaman
@@ -412,10 +421,19 @@ class AgentRunner:
                             "tool_call_id": call.get("id", ""),
                             "content": json.dumps(result.to_dict()),
                         })
-                    self._trim_history()
-                error = f"Maksimum tool-calling iterasyonu ({MAX_TOOL_ITERATIONS}) aşıldı."
-                await update_task(task_id, "failed", result=error)
-                return error
+                    # Kasıtlı olarak _trim_history() burada ÇAĞRILMAZ (Mert'in
+                    # "boşta kimse kalmasın" turunda bulunan risk): bir tek
+                    # görevin kendi tool-calling döngüsü ortasında geçmişi
+                    # kesmek, modelin birkaç adım önce okuduğu/yazdığı bir
+                    # dosyanın sonucunu unutmasına yol açabilirdi (MAX_HISTORY_
+                    # MESSAGES=24, bir iterasyonda birden çok tool_call varsa
+                    # 8 iterasyonda kolayca aşılabiliyor). Kesme SADECE görev
+                    # başında (yukarıda, önceki görevlerin geçmişini sınırlamak
+                    # için) uygulanır — bkz. FAZ 3 amacı: RAM'de biriken TASK
+                    # SAYISINI sınırlamak, tek bir görevin İÇİNİ değil.
+                raise MaxToolIterationsError(
+                    f"Maksimum tool-calling iterasyonu ({MAX_TOOL_ITERATIONS}) aşıldı."
+                )
             except Exception as e:
                 await update_task(task_id, "failed", result=str(e))
                 raise
@@ -489,8 +507,11 @@ class AgentRunner:
                             "tool_call_id": call.get("id", ""),
                             "content": json.dumps(result.to_dict()),
                         })
-                    self._trim_history()
-                yield f"\n[hata] Maksimum tool-calling iterasyonu ({MAX_TOOL_ITERATIONS}) aşıldı.\n"
+                    # run_task'teki aynı gerekçeyle: görev içi iterasyonlar
+                    # arasında _trim_history() ÇAĞRILMAZ (bkz. run_task notu).
+                raise MaxToolIterationsError(
+                    f"Maksimum tool-calling iterasyonu ({MAX_TOOL_ITERATIONS}) aşıldı."
+                )
             finally:
                 self._status = "idle"
 
