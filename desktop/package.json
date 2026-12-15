@@ -44,7 +44,8 @@
       {
         "provider": "github",
         "owner":    "Mert-Keskin3444444",
-        "repo":     "Mert-Swarm"
+        "repo":     "Mert-Swarm",
+        "releaseType": "release"
       }
     ]
   }
