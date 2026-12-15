@@ -1,0 +1,98 @@
+import React, { useEffect, useState } from "react";
+import { Cpu, HardDrive, RefreshCw, Activity, DollarSign } from "lucide-react";
+import ModelSelector from "./ModelSelector";
+
+export default function RunPodPanel() {
+  const [health, setHealth] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  async function fetchHealth() {
+    setLoading(true);
+    try {
+      const res = await fetch("/health");
+      if (res.ok) setHealth(await res.json());
+    } catch {
+      setHealth({ status: "offline", vllm_ready: false });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    fetchHealth();
+    const t = setInterval(fetchHealth, 8000);
+    return () => clearInterval(t);
+  }, []);
+
+  const ready = Boolean(health?.vllm_ready);
+
+  return (
+    <div style={{ flex: 1, overflowY: "auto", padding: "28px 32px", maxWidth: 960, width: "100%", margin: "0 auto" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 24 }}>
+        <div>
+          <h1 style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.4px", marginBottom: 4 }}>RunPod A40 & GPU Yönetimi</h1>
+          <p style={{ fontSize: 13, color: "var(--text-muted)" }}>Canlı GPU durumu, vLLM motoru ve model seçimi.</p>
+        </div>
+        <button
+          onClick={fetchHealth}
+          disabled={loading}
+          style={{
+            display: "flex", alignItems: "center", gap: 6, padding: "8px 14px",
+            borderRadius: "var(--radius-sm)", border: "1px solid var(--border)",
+            background: "var(--bg-card)", color: "var(--text-main)", fontSize: 13, cursor: "pointer",
+          }}
+        >
+          <RefreshCw size={14} /> Yenile
+        </button>
+      </div>
+
+      {/* Durum Kartları */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 14, marginBottom: 24 }}>
+        <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-muted)", fontSize: 12, marginBottom: 8 }}>
+            <Activity size={15} /> vLLM Motoru
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 700, color: ready ? "var(--green)" : "var(--yellow, #f59e0b)" }}>
+            {ready ? "● Hazır (Aktif)" : "◌ Yükleniyor..."}
+          </div>
+        </div>
+
+        <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-muted)", fontSize: 12, marginBottom: 8 }}>
+            <Cpu size={15} /> GPU Donanımı
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>NVIDIA A40 48 GB</div>
+        </div>
+
+        <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-muted)", fontSize: 12, marginBottom: 8 }}>
+            <DollarSign size={15} /> Saatlik Maliyet
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>$0.59 / saat</div>
+        </div>
+
+        <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-muted)", fontSize: 12, marginBottom: 8 }}>
+            <HardDrive size={15} /> Kalıcı Volume
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>600 GB (CA-MTL-1)</div>
+        </div>
+      </div>
+
+      {health?.vllm_stage && (
+        <div style={{
+          background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)",
+          padding: "12px 16px", marginBottom: 24, fontSize: 12, color: "var(--text-muted)", fontFamily: "monospace",
+        }}>
+          Son vLLM Aşaması: {health.vllm_stage}
+        </div>
+      )}
+
+      {/* Model Seçici */}
+      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16 }}>
+        <h2 style={{ fontSize: 14, fontWeight: 600, marginBottom: 12 }}>Aktif LLM Modeli</h2>
+        <ModelSelector />
+      </div>
+    </div>
+  );
+}

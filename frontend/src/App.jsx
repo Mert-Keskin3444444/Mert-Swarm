@@ -6,10 +6,20 @@ import LeftPanel     from "./components/LeftPanel";
 import ChatPanel     from "./components/ChatPanel";
 import RightPanel    from "./components/RightPanel";
 import SettingsPanel from "./components/SettingsPanel";
+import ProjectsPanel from "./components/ProjectsPanel";
+import PinnedPanel   from "./components/PinnedPanel";
+import RunPodPanel   from "./components/RunPodPanel";
 
 export default function App() {
   const [activeNav, setActiveNav] = useState("new");
   const { agentStatus, connected, authError, streamBuffer, streaming, lastError, sendMessage } = useSwarm();
+
+  function handleLaunchPrompt(text) {
+    setActiveNav("new");
+    if (text && sendMessage) {
+      sendMessage("koordinator", text);
+    }
+  }
 
   return (
     <div style={{ display:"flex", height:"100vh", overflow:"hidden", background:"var(--bg-deep)" }}>
@@ -28,6 +38,12 @@ export default function App() {
         )}
         {activeNav === "settings" ? (
           <SettingsPanel />
+        ) : activeNav === "projects" ? (
+          <ProjectsPanel onLaunchPrompt={handleLaunchPrompt} />
+        ) : activeNav === "pinned" ? (
+          <PinnedPanel onLaunchPrompt={handleLaunchPrompt} />
+        ) : activeNav === "runpod" ? (
+          <RunPodPanel />
         ) : (
           <ChatPanel onSend={sendMessage} streamBuffer={streamBuffer} streaming={streaming} connected={connected} lastError={lastError} />
         )}

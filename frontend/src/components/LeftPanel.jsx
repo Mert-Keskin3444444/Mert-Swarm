@@ -11,9 +11,9 @@ import { MessageSquarePlus, FolderGit2, Pin, Zap, Settings, Download, FolderOpen
 // tık yerine.
 const NAV = [
   { icon: MessageSquarePlus, label: "Yeni Konu",    id: "new" },
-  { icon: FolderGit2,        label: "Projeler",     id: "projects", disabled: true },
-  { icon: Pin,               label: "Sabitlenmiş",  id: "pinned",   disabled: true },
-  { icon: Zap,               label: "RunPod A40",   id: "runpod",   disabled: true },
+  { icon: FolderGit2,        label: "Projeler",     id: "projects" },
+  { icon: Pin,               label: "Sabitlenmiş",  id: "pinned" },
+  { icon: Zap,               label: "RunPod A40",   id: "runpod" },
   { icon: Settings,          label: "Ayarlar",      id: "settings" },
 ];
 
