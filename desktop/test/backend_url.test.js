@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { apiKeyFromUrl, backendUrl, withApiKey } = require("../src/main/backend_url");
+const { apiKeyFromUrl, backendUrl, withApiKey, healthUrl } = require("../src/main/backend_url");
 
 test("apiKeyFromUrl: ?api_key= varsa döner", () => {
   assert.equal(apiKeyFromUrl("https://pod-7779.proxy.runpod.net/?api_key=sirli123"), "sirli123");
@@ -56,4 +56,28 @@ test("withApiKey: api_key taşımayan URL'e eklenir", () => {
 test("withApiKey: eski api_key'in üzerine yeni değer yazılır (Ayarlar'dan güncelleme)", () => {
   const result = withApiKey("https://pod-7779.proxy.runpod.net/?api_key=eski", "yeni456");
   assert.equal(new URL(result).searchParams.get("api_key"), "yeni456");
+});
+
+// Mert'in canlı bulgusu: main.js'de waitForHealth/httpGet içinde `${url}/health`
+// düz string birleştirmesi kullanılıyordu — url bir ?api_key=... sorgu dizisi
+// taşıyorsa (withApiKey ile üretilen connectUrl tam olarak böyle), bu
+// ".../?api_key=xxx/health" gibi YANLIŞ bir path üretip sürekli HTTP 404
+// döndürüyordu. healthUrl() her zaman doğru host + "/health" path'ini üretir.
+test("healthUrl: ?api_key= taşıyan URL'de doğru host + /health path'i üretilir (eski 404 bug'ı)", () => {
+  const result = healthUrl("https://pod-7779.proxy.runpod.net/?api_key=abc");
+  const parsed = new URL(result);
+  assert.equal(parsed.origin, "https://pod-7779.proxy.runpod.net");
+  assert.equal(parsed.pathname, "/health");
+});
+
+test("healthUrl: trailing slash'lı URL'de de /health path'i bozulmaz", () => {
+  const result = healthUrl("https://pod-7779.proxy.runpod.net/");
+  assert.equal(new URL(result).pathname, "/health");
+});
+
+test("healthUrl: eski bozuk birleşme (api_key'in ardına /health eklenmesi) artık oluşmaz", () => {
+  // Eski kod `${url}/health` yapıyordu: url ?api_key=abc taşıyorsa sonuç
+  // ".../?api_key=abc/health" gibi bozuk oluyor ve backend HTTP 404 dönüyordu.
+  const result = healthUrl("https://pod-7779.proxy.runpod.net/?api_key=abc");
+  assert.ok(!result.includes("api_key=abc/health"));
 });
