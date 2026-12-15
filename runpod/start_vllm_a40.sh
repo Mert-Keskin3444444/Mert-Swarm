@@ -33,18 +33,42 @@ echo "[vLLM] Model: $MODEL"
 echo "[vLLM] Port:  $PORT"
 echo "[vLLM] Max parallel sequences: $MAX_SEQS"
 
-# Model indir (yoksa)
+# Model indir (yoksa). Zaten diskteyse (config.json var) hiçbir HF ağ
+# çağrısı yapılmaz — HF_HUB_OFFLINE/TRANSFORMERS_OFFLINE bunu ayrıca
+# garanti eder (bazı kütüphaneler config.json varken bile revizyon/etag
+# kontrolü için küçük bir HTTP isteği atabiliyor; offline bayrakları bunu
+# tamamen keser, soğuk başlangıçta gereksiz bekleme kalmaz).
 if [ ! -f "$MODEL_DIR/config.json" ]; then
   echo "[vLLM] Model indiriliyor → $MODEL_DIR"
   mkdir -p "$MODEL_DIR"
   pip install -q "huggingface_hub[cli]"
   huggingface-cli download "$MODEL" --local-dir "$MODEL_DIR"
 fi
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 
 # vLLM kur (yoksa)
 if ! python3 -c "import vllm" 2>/dev/null; then
   echo "[vLLM] vLLM kuruluyor..."
   pip install -q vllm
+fi
+
+# Ağırlık yükleme hızı: fastsafetensors kuruluysa (ve vLLM bu load-format'ı
+# destekliyorsa) paralel/mmap tabanlı yükleme kullan — model hassasiyeti/
+# ağırlıkları DEĞİŞMEZ, sadece diskten GPU'ya kopyalama şekli değişir.
+# Kurulu değilse ya da vLLM sürümü desteklemiyorsa sessizce varsayılana
+# (safetensors, tek iş parçacıklı) düş — asla başlatmayı engellemez.
+LOAD_FORMAT_ARGS=()
+if python3 -c "import fastsafetensors" 2>/dev/null \
+   && python3 -c "
+import sys
+from vllm.config import LoadFormat
+sys.exit(0 if 'fastsafetensors' in [f.value for f in LoadFormat] else 1)
+" 2>/dev/null; then
+  echo "[vLLM] fastsafetensors bulundu, hızlı ağırlık yükleme etkin."
+  LOAD_FORMAT_ARGS=(--load-format fastsafetensors)
+else
+  echo "[vLLM] fastsafetensors yok/desteklenmiyor, varsayılan safetensors yükleme kullanılacak."
 fi
 
 echo "[vLLM] Sunucu başlatılıyor..."
@@ -57,6 +81,7 @@ exec python3 -m vllm.entrypoints.openai.api_server \
   --enable-auto-tool-choice \
   --tool-call-parser hermes \
   --enforce-eager \
+  "${LOAD_FORMAT_ARGS[@]}" \
   --host            0.0.0.0 \
   --port            "$PORT" \
   --served-model-name "$MODEL"

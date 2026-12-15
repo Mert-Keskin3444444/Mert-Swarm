@@ -4,11 +4,13 @@ Thin client (MertSwarm.exe) bu sunucuya bağlanır; UI güncellemeleri
 otomatik olarak yansır — exe'de değişiklik gerekmez.
 """
 import asyncio
+import contextlib
 import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import (
     FastAPI,
     Header,
@@ -47,6 +49,27 @@ UI_DIST = Path(os.getenv("UI_DIST", "/workspace/mert-swarm/frontend/dist"))
 
 engine: SwarmEngine | None = None
 
+# vLLM soğuk başlangıcı (model GPU'ya yükleniyor) FastAPI'nin başlamasını
+# bloklamaması için runpod/baslat.sh artık vLLM'i beklemeden backend'i açıyor.
+# Hazır olma durumu burada arka planda yoklanır; MertSwarm.exe açılış ekranı
+# /health üzerinden anında bağlanıp vllm_ready=false iken bekleme göstergesi
+# sunabilir, true olunca sohbete geçebilir.
+_vllm_ready = False
+
+
+async def _vllm_readiness_watcher() -> None:
+    global _vllm_ready
+    url = f"{LLM_BASE_URL.rstrip('/')}/health"
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        while True:
+            try:
+                resp = await client.get(url)
+                _vllm_ready = resp.status_code == 200
+            except Exception:  # noqa: BLE001 — vLLM henüz ayakta değil, normal
+                _vllm_ready = False
+            # Henüz hazır değilken sık (2s), hazır olduktan sonra seyrek (10s) yokla.
+            await asyncio.sleep(2.0 if not _vllm_ready else 10.0)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -56,7 +79,11 @@ async def lifespan(app: FastAPI):
     engine = SwarmEngine(LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)
     swarm_tools.set_engine(engine)
     asyncio.create_task(idle_watcher())
+    watcher_task = asyncio.create_task(_vllm_readiness_watcher())
     yield
+    watcher_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await watcher_task
     if engine:
         await engine.close()
 
@@ -97,7 +124,7 @@ async def broadcast(data: dict):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "engine": engine is not None}
+    return {"status": "ok", "engine": engine is not None, "vllm_ready": _vllm_ready}
 
 
 @app.get("/agents/status")

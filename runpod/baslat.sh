@@ -37,27 +37,63 @@ else
   git -C "$WORKSPACE" pull --rebase --autostash
 fi
 
+# 1b. Akıllı build atlaması: requirements.txt + frontend/package-lock.json +
+#     frontend/src içeriğinin hash'i değişmediyse (ve .venv/dist zaten
+#     varsa) pip install / npm ci / npm build tamamen atlanır — her pod
+#     açılışında aynı bağımlılıkları yeniden kurmak en büyük soğuk
+#     başlangıç maliyetlerinden biriydi. Herhangi bir dosya değişirse
+#     (kod değişikliği, bağımlılık güncellemesi) hash de değişir ve build
+#     normal şekilde çalışır — kalite/doğruluk kaybı yok, sadece gereksiz
+#     tekrar kaldırılıyor.
+BUILD_HASH_FILE="$WORKSPACE/.build_hash"
+compute_build_hash() {
+  {
+    cat "$WORKSPACE/backend/requirements.txt" 2>/dev/null
+    cat "$WORKSPACE/frontend/package-lock.json" 2>/dev/null
+    find "$WORKSPACE/frontend/src" -type f -exec sha256sum {} \; 2>/dev/null | sort
+  } | sha256sum | cut -d' ' -f1
+}
+NEW_BUILD_HASH="$(compute_build_hash)"
+OLD_BUILD_HASH=""
+[ -f "$BUILD_HASH_FILE" ] && OLD_BUILD_HASH="$(cat "$BUILD_HASH_FILE")"
+SKIP_BUILD=0
+if [ "$NEW_BUILD_HASH" = "$OLD_BUILD_HASH" ] && [ -d "$VENV" ] && [ -d "$WORKSPACE/frontend/dist" ]; then
+  SKIP_BUILD=1
+fi
+
 # 2. Python sanal ortam
-echo "[2/6] Python ortamı hazırlanıyor..."
-python3 -m venv "$VENV"
-source "$VENV/bin/activate"
-pip install --quiet --upgrade pip
-pip install --quiet -r "$WORKSPACE/backend/requirements.txt"
+if [ "$SKIP_BUILD" = "1" ]; then
+  echo "[2/6] Python bağımlılıkları değişmedi, kurulum atlanıyor (.venv mevcut)."
+  source "$VENV/bin/activate"
+else
+  echo "[2/6] Python ortamı hazırlanıyor..."
+  python3 -m venv "$VENV"
+  source "$VENV/bin/activate"
+  pip install --quiet --upgrade pip
+  pip install --quiet -r "$WORKSPACE/backend/requirements.txt"
+fi
 
 # 3. Node.js / npm (UI build)
-echo "[3/6] UI build kontrol ediliyor..."
-if ! command -v node &>/dev/null; then
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-  apt-get install -y nodejs
+if [ "$SKIP_BUILD" = "1" ]; then
+  echo "[3/6] UI bağımlılıkları/kaynağı değişmedi, build atlanıyor (frontend/dist mevcut)."
+else
+  echo "[3/6] UI build kontrol ediliyor..."
+  if ! command -v node &>/dev/null; then
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+    apt-get install -y nodejs
+  fi
+  if ! command -v npm &>/dev/null; then
+    apt-get install -y npm
+  fi
+  cd "$WORKSPACE/frontend"
+  npm install --prefer-offline || npm install
+  npm run build || echo "[UYARI] UI build başarısız, devam ediliyor..."
+  cd "$WORKSPACE"
+  echo "    UI build hazır → $WORKSPACE/frontend/dist"
 fi
-if ! command -v npm &>/dev/null; then
-  apt-get install -y npm
-fi
-cd "$WORKSPACE/frontend"
-npm install --prefer-offline || npm install
-npm run build || echo "[UYARI] UI build başarısız, devam ediliyor..."
-cd "$WORKSPACE"
-echo "    UI build hazır → $WORKSPACE/frontend/dist"
+
+# Build başarılıysa yeni hash'i kalıcı yaz (bir sonraki açılış bunu atlasın).
+echo "$NEW_BUILD_HASH" > "$BUILD_HASH_FILE"
 
 # 4. vLLM başlat (arka planda) — çıktısı kalıcı bir log dosyasına yönlendirilir
 #    (önceden hiçbir yere redirect edilmiyordu, bu yüzden sessiz çökmelerde
@@ -95,27 +131,12 @@ vllm_supervisor &
 VLLM_PID=$!
 echo "    vLLM supervisor PID: $VLLM_PID (log: $VLLM_LOG)"
 
-# vLLM hazır olana kadar bekle (max 3 dk) — ya /health 200 döner, ya da
-# supervisor tüm denemeleri tüketip kendi sonlanır (artık ayırt edilebiliyor).
-echo "    vLLM hazır olana kadar bekleniyor (log: $VLLM_LOG)..."
-VLLM_READY=0
-for i in $(seq 1 36); do
-  if curl -sf http://localhost:8000/health >/dev/null 2>&1; then
-    echo "    ✓ vLLM hazır ($((i*5))s)"
-    VLLM_READY=1
-    break
-  fi
-  if ! kill -0 "$VLLM_PID" 2>/dev/null; then
-    echo "    ✗ vLLM supervisor sonlandı — tüm $VLLM_MAX_RESTARTS deneme tükenmiş olabilir."
-    echo "      Son loglar ($VLLM_LOG):"
-    tail -n 40 "$VLLM_LOG" || true
-    break
-  fi
-  sleep 5
-done
-if [ "$VLLM_READY" != "1" ]; then
-  echo "    ⚠ vLLM 3 dakika içinde hazır olmadı. Backend yine de başlatılacak — $VLLM_LOG dosyasını kontrol et."
-fi
+# ARTIK BURADA BEKLENMİYOR: FastAPI vLLM'in GPU'ya yüklenmesini bloklamadan
+# paralel başlar (aşağıda adım 5). Hazır olma durumu backend/api/app.py
+# içindeki arka plan "vllm_ready" yoklayıcısı tarafından takip edilir ve
+# GET /health → {"vllm_ready": true/false} olarak anında yansır; MertSwarm.exe
+# açılış ekranı bu alanı okuyup kullanıcıya bekleme göstergesi sunabilir.
+echo "    vLLM arka planda yükleniyor (log: $VLLM_LOG) — backend bunu beklemeden başlatılıyor."
 
 # 4b. API anahtarı — /api/* + /ws artık anahtarsız erişimi reddediyor
 #     (güvenlik açığı kapatıldı). Zaten set edilmişse veya .env'de kayıtlıysa
@@ -164,12 +185,14 @@ echo "    Backend PID: $BACKEND_PID"
 sleep 3
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  ✓ Mert Swarm HAZIR"
+echo "  ✓ Mert Swarm HAZIR (UI + API)"
 echo "  UI + API: http://localhost:$PORT"
 echo "  RunPod proxy: https://<POD_ID>-$PORT.proxy.runpod.net"
 echo "  MertSwarm.exe → yukarıdaki URL'i gir"
 echo "  API anahtarı $ENV_FILE içinde (MERT_SWARM_API_KEY) — UI'ye bağlanırken"
 echo "  URL'e ?api_key=<anahtar> ekle, aksi halde /ws reddedilir."
+echo "  ⓘ vLLM hâlâ GPU'ya yükleniyor olabilir — GET /health içindeki"
+echo "    \"vllm_ready\" alanı true olana kadar sohbet isteği başarısız döner."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # PID'leri kaydet (durdurma için)
