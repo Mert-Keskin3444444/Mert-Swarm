@@ -1,0 +1,312 @@
+"""Web erişim araçları: arama, URL fetch, HTTP istekleri, headless tarayıcı önizleme.
+
+SSRF koruması: `http_request`/`fetch_url`/`browser_preview` hiçbir zaman özel/
+loopback/link-local adreslere veya bulut metadata servisine (169.254.169.254)
+istek atamaz — RunPod pod'u içinden çalıştığı için bu, dışa açık bir SSRF
+vektörü olurdu. Host DNS ile çözülüp IP seviyesinde kontrol edilir (DNS
+rebinding'e karşı tam koruma değildir, ama temel SSRF yüzeyini kapatır).
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import socket
+from urllib.parse import urlparse
+
+import httpx
+
+from backend.tools.sandbox import ToolResult
+
+DEFAULT_TIMEOUT = 20.0
+MAX_BODY_CHARS = 20_000
+_ALLOWED_SCHEMES = {"http", "https"}
+_ALLOWED_METHODS = {"GET", "POST", "PUT", "DELETE"}
+_BLOCKED_HOSTNAMES = {"localhost", "metadata.google.internal"}
+_CLOUD_METADATA_IP = ipaddress.ip_address("169.254.169.254")
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip == _CLOUD_METADATA_IP
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _validate_url(url: str) -> str | None:
+    """SSRF koruması. Sorun yoksa None, varsa kullanıcıya gösterilecek hata metni döner."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "Geçersiz URL."
+    if parsed.scheme not in _ALLOWED_SCHEMES:
+        return "Sadece http/https URL'lere izin verilir."
+    host = parsed.hostname or ""
+    if not host or host.lower() in _BLOCKED_HOSTNAMES:
+        return "Erişim reddedildi: yasaklı host."
+    try:
+        ip = ipaddress.ip_address(host)
+        if _is_blocked_ip(ip):
+            return "Erişim reddedildi: özel/dahili/metadata ağ adresi."
+        return None
+    except ValueError:
+        pass  # host bir IP değil, DNS ile çözülecek
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return f"Host çözümlenemedi: {host}"
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if _is_blocked_ip(ip):
+            return "Erişim reddedildi: özel/dahili/metadata ağ adresi."
+    return None
+
+
+async def http_request(
+    method: str,
+    url: str,
+    headers: dict | None = None,
+    json_body: dict | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> ToolResult:
+    """GET/POST/PUT/DELETE HTTP isteği yapar (kendi yazdığın API'leri canlı test etmek için)."""
+    method = method.upper()
+    if method not in _ALLOWED_METHODS:
+        return ToolResult(False, f"Desteklenmeyen metod: {method}", 400)
+    err = _validate_url(url)
+    if err:
+        return ToolResult(False, err, 403)
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
+            resp = await client.request(method, url, headers=headers, json=json_body)
+    except httpx.HTTPError as e:
+        return ToolResult(False, f"İstek hatası: {e}", 1)
+    body = resp.text[:MAX_BODY_CHARS]
+    ok = resp.status_code < 400
+    return ToolResult(ok, f"HTTP {resp.status_code}\n{body}", 0 if ok else resp.status_code)
+
+
+async def fetch_url(url: str, timeout: float = DEFAULT_TIMEOUT) -> ToolResult:
+    """Bir URL'nin içeriğini düz metin olarak getirir (HTML etiketleri/script/style temizlenir)."""
+    result = await http_request("GET", url, timeout=timeout)
+    if not result.ok:
+        return result
+    body = result.output.split("\n", 1)[1] if "\n" in result.output else result.output
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", body, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return ToolResult(True, text[:MAX_BODY_CHARS])
+
+
+async def web_search(query: str, max_results: int = 5) -> ToolResult:
+    """DuckDuckGo HTML sonuçlarından basit web araması (API anahtarı gerekmez).
+
+    Güncel resmi dokümantasyonu okumak için kullanılır — eski/ezber bilgiye güvenme.
+    """
+    if not query.strip():
+        return ToolResult(False, "Boş sorgu.", 400)
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=DEFAULT_TIMEOUT) as client:
+            resp = await client.get(
+                "https://duckduckgo.com/html/",
+                params={"q": query},
+                headers={"User-Agent": "Mozilla/5.0 (compatible; MertSwarmBot/1.0)"},
+            )
+        resp.raise_for_status()
+    except httpx.HTTPError as e:
+        return ToolResult(False, f"Arama hatası: {e}", 1)
+
+    raw_results = re.findall(
+        r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', resp.text, flags=re.DOTALL
+    )
+    lines = []
+    for href, title in raw_results[: max(1, max_results)]:
+        clean_title = re.sub(r"<[^>]+>", "", title).strip()
+        lines.append(f"{clean_title}\n{href}")
+    if not lines:
+        return ToolResult(True, "Sonuç bulunamadı.")
+    return ToolResult(True, "\n\n".join(lines))
+
+
+async def browser_preview(
+    url: str,
+    actions: list[dict] | None = None,
+    timeout: float = 30.0,
+) -> ToolResult:
+    """Headless Chromium ile bir sayfayı render eder: ekran görüntüsü (base64 PNG) +
+    konsol/JS hata yakalama + opsiyonel tıklama/form akışı testi.
+
+    actions: [{"type": "click"|"fill"|"wait", "selector": "...", "value": "...", "ms": 500}]
+    """
+    err = _validate_url(url)
+    if err:
+        return ToolResult(False, err, 403)
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        return ToolResult(
+            False,
+            "playwright kurulu değil (`pip install playwright && playwright install --with-deps --only-shell`).",
+            1,
+        )
+
+    console_logs: list[str] = []
+    page_errors: list[str] = []
+
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                page.on("console", lambda msg: console_logs.append(f"[{msg.type}] {msg.text}"))
+                page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                await page.goto(url, timeout=timeout * 1000)
+                for action in actions or []:
+                    kind = action.get("type")
+                    selector = action.get("selector")
+                    if kind == "click" and selector:
+                        await page.click(selector, timeout=5000)
+                    elif kind == "fill" and selector:
+                        await page.fill(selector, action.get("value", ""), timeout=5000)
+                    elif kind == "wait":
+                        await page.wait_for_timeout(action.get("ms", 500))
+                screenshot_bytes = await page.screenshot(full_page=True)
+            finally:
+                await browser.close()
+    except Exception as e:  # noqa: BLE001
+        return ToolResult(False, f"Tarayıcı hatası: {e}", 1)
+
+    import base64
+
+    report = {
+        "screenshot_base64": base64.b64encode(screenshot_bytes).decode("ascii"),
+        "console": console_logs,
+        "errors": page_errors,
+    }
+    return ToolResult(not page_errors, json.dumps(report, ensure_ascii=False))
+
+
+def register_tools() -> None:
+    """Tüm web_tools fonksiyonlarını merkezi registry'ye kaydeder.
+
+    Rol matrisi (Yönetici 2 notu): web_search/fetch_url salt-okunur olduğu
+    için web_tools modülüne erişimi olan HER rol kullanabilir. http_request
+    (POST/PUT/DELETE ile dış sistemleri etkileyebilir) ve browser_preview
+    (tıklama/form gönderimi) ise sadece "tam" erişimli rollere açılır:
+    H1-H4 (kodcular) + GM/Y1/Y2/Koordinatör (denetim). KK, PR&Merge,
+    Hata Ayıklayıcı ve Araştırmacı için tabloda bu ikisi "okuma" ya da
+    hiç yok — onlar web_search/fetch_url ile sınırlı kalır.
+    """
+    from backend.agents.roles import AGENTS, AgentRole
+    from backend.tools.registry import ToolSpec, register
+
+    read_only_roles = frozenset(
+        role for role, defn in AGENTS.items() if "web_tools" in defn.allowed_tool_roles
+    )
+    full_access_roles = frozenset({
+        AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4,
+        AgentRole.GM, AgentRole.Y1, AgentRole.Y2, AgentRole.COORDINATOR,
+    }) & read_only_roles
+
+    register(ToolSpec(
+        name="web_search",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "İnternette arama yapar, en alakalı sonuçların başlık+URL listesini döndürür.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Arama sorgusu."},
+                        "max_results": {"type": "integer", "description": "Maksimum sonuç sayısı.", "default": 5},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        handler=web_search,
+        allowed_roles=read_only_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="fetch_url",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "fetch_url",
+                "description": "Bir URL'nin içeriğini düz metin olarak getirir (HTML temizlenmiş).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                    "required": ["url"],
+                },
+            },
+        },
+        handler=fetch_url,
+        allowed_roles=read_only_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="http_request",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "http_request",
+                "description": "GET/POST/PUT/DELETE HTTP isteği yapar (kendi API'lerini canlı test etmek için).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "method": {"type": "string", "enum": sorted(_ALLOWED_METHODS)},
+                        "url": {"type": "string"},
+                        "headers": {"type": "object"},
+                        "json_body": {"type": "object"},
+                    },
+                    "required": ["method", "url"],
+                },
+            },
+        },
+        handler=http_request,
+        allowed_roles=full_access_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="browser_preview",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "browser_preview",
+                "description": (
+                    "Headless Chromium ile bir sayfayı render edip ekran görüntüsü alır, "
+                    "konsol/JS hatalarını yakalar ve opsiyonel tıklama/form akışını test eder."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "actions": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "type": {"type": "string", "enum": ["click", "fill", "wait"]},
+                                    "selector": {"type": "string"},
+                                    "value": {"type": "string"},
+                                    "ms": {"type": "integer"},
+                                },
+                            },
+                        },
+                    },
+                    "required": ["url"],
+                },
+            },
+        },
+        handler=browser_preview,
+        allowed_roles=full_access_roles,
+        requires_worktree=False,
+    ))
