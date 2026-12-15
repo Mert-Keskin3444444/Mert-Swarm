@@ -169,6 +169,7 @@ def test_register_tools_populates_registry(clean_registry):
     register_tools()
     assert set(clean_registry.TOOL_REGISTRY) == {
         "run_command", "start_service", "stop_service", "read_service_logs", "service_status",
+        "find_free_port",
     }
 
 
@@ -210,3 +211,62 @@ async def test_dispatch_rejects_unauthorized_role(clean_registry, worktree):
     )
     assert not result.ok
     assert "Yetki reddedildi" in result.output
+
+
+# ── Y1 takip bulgusu: find_free_port + BuildSlot fiilen kullanılmıyordu ────
+
+def test_register_tools_find_free_port_requires_no_worktree(clean_registry):
+    register_tools()
+    spec = clean_registry.TOOL_REGISTRY["find_free_port"]
+    assert spec.requires_worktree is False
+
+
+@pytest.mark.asyncio
+async def test_dispatch_find_free_port(clean_registry):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    result = await clean_registry.dispatch_tool_call(AgentRole.H4, "find_free_port", {})
+    assert result.ok
+    assert int(result.output) > 0
+
+
+@pytest.mark.asyncio
+async def test_run_command_heavy_uses_shared_build_slot_across_worktrees(tmp_path):
+    """İki farklı worktree (ör. h1/h3) BuildSlot'u worktree_root'un ORTAK
+    üst dizininde paylaşmalı, böylece heavy=True komutlar gerçekten
+    sıraya girsin."""
+    base = tmp_path / "worktrees"
+    wt_a = base / "h1"
+    wt_b = base / "h3"
+    wt_a.mkdir(parents=True)
+    wt_b.mkdir(parents=True)
+    order: list[str] = []
+
+    async def heavy_cmd(label: str, wt: Path):
+        result = await run_command(
+            ["python3", "-c", "import time; time.sleep(0.3)"],
+            cwd=str(wt),
+            worktree_root=str(wt),
+            heavy=True,
+        )
+        order.append(label)
+        return result
+
+    # BuildSlot max_concurrent varsayılanı 2 olduğundan iki eşzamanlı heavy
+    # çağrı birbirini engellemez ama AYNI kilit dizinini (base) kullanmalı.
+    lock_dir = base / ".swarm_runtime" / "locks" / "build"
+    results = await asyncio.gather(heavy_cmd("a", wt_a), heavy_cmd("b", wt_b))
+    assert all(r.ok for r in results)
+    assert lock_dir.exists()
+    assert set(order) == {"a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_run_command_not_heavy_skips_build_slot(worktree):
+    result = await run_command(
+        ["python3", "-c", "print('ok')"], cwd=worktree, worktree_root=worktree, heavy=False,
+    )
+    assert result.ok
+    lock_dir = Path(worktree).parent / ".swarm_runtime" / "locks" / "build"
+    assert not lock_dir.exists()

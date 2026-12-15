@@ -71,18 +71,17 @@ def find_free_port(host: str = "127.0.0.1") -> int:
         return s.getsockname()[1]
 
 
-async def run_command(
+async def _find_free_port_tool(host: str = "127.0.0.1") -> ToolResult:
+    """`find_free_port`'u registry/tool-calling arayüzüne uyarlar."""
+    return ToolResult(True, str(find_free_port(host)))
+
+
+async def _run_command_unlocked(
     cmd: list[str],
     cwd: str,
-    worktree_root: str,
-    timeout: int = 120,
-    env: dict[str, str] | None = None,
+    timeout: int,
+    env: dict[str, str] | None,
 ) -> ToolResult:
-    """Zaman aşımı korumalı, worktree dışına çıkamayan komut çalıştırma."""
-    root = Path(worktree_root).resolve()
-    work_dir = Path(cwd).resolve()
-    if not _is_within(work_dir, root):
-        return ToolResult(False, "cwd worktree dışı.", 1)
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -103,6 +102,36 @@ async def run_command(
         return ToolResult(False, str(e), 127)
     except Exception as e:  # noqa: BLE001
         return ToolResult(False, str(e), 1)
+
+
+async def run_command(
+    cmd: list[str],
+    cwd: str,
+    worktree_root: str,
+    timeout: int = 120,
+    env: dict[str, str] | None = None,
+    heavy: bool = False,
+) -> ToolResult:
+    """Zaman aşımı korumalı, worktree dışına çıkamayan komut çalıştırma.
+
+    `heavy=True` verilirse komut `BuildSlot` semaforuna girilmeden
+    çalıştırılmaz — H1-H4'ün aynı anda çok sayıda ağır build/test komutu
+    çalıştırıp makineyi boğmasını engeller (Y1 bulgusu: BuildSlot yazılmış
+    ama hiçbir çağırandan kullanılmıyordu). Kilit, worktree'lerin ORTAK üst
+    dizininde (`worktree_root`'un parent'ı — bkz. `WORKTREES_BASE`) tutulur,
+    böylece 4 ajanın worktree'si farklı olsa da aynı semaforu paylaşırlar.
+    """
+    root = Path(worktree_root).resolve()
+    work_dir = Path(cwd).resolve()
+    if not _is_within(work_dir, root):
+        return ToolResult(False, "cwd worktree dışı.", 1)
+    if not heavy:
+        return await _run_command_unlocked(cmd, cwd, timeout, env)
+    try:
+        async with BuildSlot(str(root.parent)):
+            return await _run_command_unlocked(cmd, cwd, timeout, env)
+    except TimeoutError as e:
+        return ToolResult(False, str(e), 124)
 
 
 async def start_service(
@@ -335,6 +364,11 @@ def register_tools() -> None:
                         "cwd": {"type": "string", "description": "Worktree içinde çalışma dizini."},
                         "timeout": {"type": "integer", "default": 120},
                         "env": {"type": "object", "description": "Ek ortam değişkenleri."},
+                        "heavy": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "True ise build/test semaforuna girer (eşzamanlı ağır komut sayısını sınırlar).",
+                        },
                     },
                     "required": ["cmd", "cwd"],
                 },
@@ -423,4 +457,28 @@ def register_tools() -> None:
         },
         handler=service_status,
         allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="find_free_port",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "find_free_port",
+                "description": (
+                    "Şu an boşta olan bir TCP portu ayırıp döner — kendi servisini "
+                    "başlatmadan önce sabit bir port numarası uydurmak yerine bunu "
+                    "çağır (aksi halde H1-H4 aynı sabit portu seçip çakışabilir)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "host": {"type": "string", "default": "127.0.0.1"},
+                    },
+                    "required": [],
+                },
+            },
+        },
+        handler=_find_free_port_tool,
+        allowed_roles=write_roles,
+        requires_worktree=False,
     ))
