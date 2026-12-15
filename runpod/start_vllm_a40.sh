@@ -9,11 +9,17 @@
 # bkz. FAZ 4 — Qwen3-Coder-30B-A3B birincil model geçişi). Varsayılanlar
 # birebir önceki sabit değerlerdir, hiçbir mevcut davranış değişmedi:
 #
-#   LLM_MODEL="Qwen/Qwen3-Coder-30B-A3B-Instruct-AWQ" \
+#   LLM_MODEL="QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ" \
 #   VLLM_TOOL_CALL_PARSER="qwen3_coder" \
 #     bash start_vllm_a40.sh
 #
 # backend/api/app.py da aynı LLM_MODEL'i okur — ikisi birlikte değiştirilmeli.
+#
+# vLLM artık kalıcı volume üzerindeki /workspace/vllm_venv'e kuruluyor:
+# ilk pod açılışında kurulum (~4GB indirme) bir kez yapılır, sonraki her
+# pod açılışında venv zaten var olduğundan kurulum tamamen atlanır (önceki
+# davranış: sistem Python'a her pod açılışında yeniden `pip install vllm`,
+# ~5 dk + VRAM %0 bekleme — canlı A40 testinde yakalandı).
 # =============================================================================
 set -euo pipefail
 
@@ -26,18 +32,40 @@ set -euo pipefail
 # vLLM'in kendi uyarı mesajı (topk_topp_sampler.py).
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 
-MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
+MODEL="${LLM_MODEL:-QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ}"
 MODEL_DIR="/workspace/llm/$(basename $MODEL)"
 PORT=8000
 MAX_SEQS="${VLLM_MAX_SEQS:-16}"
 QUANTIZATION="${VLLM_QUANTIZATION:-awq_marlin}"
 MAX_MODEL_LEN="${VLLM_MAX_MODEL_LEN:-32768}"
-TOOL_CALL_PARSER="${VLLM_TOOL_CALL_PARSER:-hermes}"
+TOOL_CALL_PARSER="${VLLM_TOOL_CALL_PARSER:-qwen3_coder}"
+
+# Kalıcı venv (kalıcı volume /workspace üzerinde) — pod her kapanıp
+# açıldığında vLLM'in yeniden kurulmasını önler.
+VENV_DIR="/workspace/vllm_venv"
+PYTHON_BIN="$VENV_DIR/bin/python"
+PIP_BIN="$VENV_DIR/bin/pip"
+HF_BIN="$VENV_DIR/bin/hf"
 
 echo "[vLLM] Model: $MODEL"
 echo "[vLLM] Port:  $PORT"
 echo "[vLLM] Max parallel sequences: $MAX_SEQS"
 echo "[vLLM] Quantization: $QUANTIZATION, max-model-len: $MAX_MODEL_LEN, tool-call-parser: $TOOL_CALL_PARSER"
+echo "[vLLM] venv: $VENV_DIR"
+
+if [ ! -x "$PYTHON_BIN" ]; then
+  echo "[vLLM] Kalıcı venv bulunamadı, oluşturuluyor → $VENV_DIR"
+  if command -v uv >/dev/null 2>&1; then
+    uv venv "$VENV_DIR" --python 3.11
+  else
+    python3 -m venv "$VENV_DIR"
+  fi
+  "$PIP_BIN" install -q -U pip
+  echo "[vLLM] vllm + huggingface_hub + fastsafetensors kuruluyor (ilk açılış, ~4GB)..."
+  "$PIP_BIN" install -q vllm huggingface_hub fastsafetensors
+else
+  echo "[vLLM] Kalıcı venv zaten mevcut, kurulum atlanıyor."
+fi
 
 # Model indir (yoksa). Zaten diskteyse (config.json var) hiçbir HF ağ
 # çağrısı yapılmaz — HF_HUB_OFFLINE/TRANSFORMERS_OFFLINE bunu ayrıca
@@ -54,10 +82,9 @@ echo "[vLLM] Quantization: $QUANTIZATION, max-model-len: $MAX_MODEL_LEN, tool-ca
 if [ ! -f "$MODEL_DIR/config.json" ]; then
   echo "[vLLM] Model indiriliyor → $MODEL_DIR"
   mkdir -p "$MODEL_DIR"
-  pip install -q -U huggingface_hub
-  hf download "$MODEL" --local-dir "$MODEL_DIR"
-  # Yukarıdaki satırlardan biri sessizce (set -e'yi atlatarak) başarısız
-  # olursa vLLM'in boş bir dizinle başlatılmaya çalışılmasını önlemek için
+  "$HF_BIN" download "$MODEL" --local-dir "$MODEL_DIR"
+  # Yukarıdaki satır sessizce (set -e'yi atlatarak) başarısız olursa
+  # vLLM'in boş bir dizinle başlatılmaya çalışılmasını önlemek için
   # açık bir son kontrol: config.json hâlâ yoksa burada gürültülü dur.
   if [ ! -f "$MODEL_DIR/config.json" ]; then
     echo "[vLLM] HATA: model indirilemedi, $MODEL_DIR/config.json yok. vLLM başlatılmıyor." >&2
@@ -67,20 +94,14 @@ fi
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
-# vLLM kur (yoksa)
-if ! python3 -c "import vllm" 2>/dev/null; then
-  echo "[vLLM] vLLM kuruluyor..."
-  pip install -q vllm
-fi
-
 # Ağırlık yükleme hızı: fastsafetensors kuruluysa (ve vLLM bu load-format'ı
 # destekliyorsa) paralel/mmap tabanlı yükleme kullan — model hassasiyeti/
 # ağırlıkları DEĞİŞMEZ, sadece diskten GPU'ya kopyalama şekli değişir.
 # Kurulu değilse ya da vLLM sürümü desteklemiyorsa sessizce varsayılana
 # (safetensors, tek iş parçacıklı) düş — asla başlatmayı engellemez.
 LOAD_FORMAT_ARGS=()
-if python3 -c "import fastsafetensors" 2>/dev/null \
-   && python3 -c "
+if "$PYTHON_BIN" -c "import fastsafetensors" 2>/dev/null \
+   && "$PYTHON_BIN" -c "
 import sys
 from vllm.config import LoadFormat
 sys.exit(0 if 'fastsafetensors' in [f.value for f in LoadFormat] else 1)
@@ -92,7 +113,7 @@ else
 fi
 
 echo "[vLLM] Sunucu başlatılıyor..."
-exec python3 -m vllm.entrypoints.openai.api_server \
+exec "$PYTHON_BIN" -m vllm.entrypoints.openai.api_server \
   --model           "$MODEL_DIR" \
   --quantization    "$QUANTIZATION" \
   --dtype           auto \
