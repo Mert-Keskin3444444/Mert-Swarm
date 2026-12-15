@@ -1,8 +1,8 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 :root {
   --bg-deep:    #0d1117; --bg-panel:   #161b22; --bg-hover:   #21262d;
-  --border:     #30363d; --text-main:  #e6edf3; --text-muted: #8b949e;
-  --text-dim:   #484f58; --accent:     #388bfd; --accent-soft:#1f6feb;
+  --border:     #30363d; --text-main:  #e6edf3; --text-muted: #9aa4b2;
+  --text-dim:   #868e9b; --accent:     #388bfd; --accent-soft:#1f6feb;
   --green:      #3fb950; --yellow:     #d29922; --red:        #f85149;
   --font-mono:  "JetBrains Mono","Cascadia Code","Fira Code",monospace;
   --font-ui:    -apple-system,"Segoe UI",sans-serif;
