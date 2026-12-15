@@ -272,6 +272,16 @@ def _load_recent_lessons(limit: int = 6) -> str:
         return ""
 
 
+def _load_repo_map(max_files: int = 65) -> str:
+    """Projenin güncel dosya haritasını (Repo-Map) okur."""
+    try:
+        from backend.agents.repo_map import build_repo_map_sync
+
+        return build_repo_map_sync(max_files=max_files)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def system_prompt_for(role: AgentRole, tool_call_parser: str) -> str:
     """Bir ajanın efektif (aktif modele göre) sistem promptu.
 
@@ -283,6 +293,10 @@ def system_prompt_for(role: AgentRole, tool_call_parser: str) -> str:
     """
     defn = AGENTS[role]
     prompt = defn.system_prompt
+    if role in _SELF_HEAL_ROLES:
+        rmap = _load_repo_map(max_files=65)
+        if rmap:
+            prompt += f"\n\n[PROJE HARİTASI — DOĞRUDAN İLGİLİ DOSYAYA GİT]\n{rmap}\n"
     lessons = _load_recent_lessons(limit=6)
     if lessons:
         prompt += f"\n\n[ÖĞRENİLMİŞ DERSLER — AYNI HATALARI TEKRARLAMA]\n{lessons}\n"

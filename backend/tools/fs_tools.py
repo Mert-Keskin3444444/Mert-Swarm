@@ -191,6 +191,26 @@ async def read_file(
     return ToolResult(True, "".join(lines[start:end]))
 
 
+def _syntax_check_warning(target: Path, content: str) -> str:
+    """Anında Syntax Kalkanı: .py (ast.parse) ve .json (json.loads) kontrolü (0.5ms)."""
+    suffix = target.suffix.lower()
+    if suffix == ".py":
+        import ast
+
+        try:
+            ast.parse(content, filename=str(target))
+        except SyntaxError as exc:
+            return f"\n⚠️ SYNTAX HATASI (satır {exc.lineno}): {exc.msg} — Kullanıcıya dönmeden hemen düzelt!"
+    elif suffix == ".json":
+        import json
+
+        try:
+            json.loads(content)
+        except ValueError as exc:
+            return f"\n⚠️ JSON HATASI: {exc} — Kullanıcıya dönmeden hemen düzelt!"
+    return ""
+
+
 async def write_file(path: str, content: str, worktree_root: str | None) -> ToolResult:
     """Atomik yazım: önce .tmp'ye yaz, sonra rename."""
     if worktree_root is None:
@@ -204,7 +224,8 @@ async def write_file(path: str, content: str, worktree_root: str | None) -> Tool
     try:
         tmp.write_text(content, encoding="utf-8")
         tmp.replace(target)
-        return ToolResult(True, f"Yazıldı: {path}")
+        warn = _syntax_check_warning(target, content)
+        return ToolResult(True, f"Yazıldı: {path}{warn}")
     except Exception as e:  # noqa: BLE001
         if tmp.exists():
             tmp.unlink(missing_ok=True)
@@ -251,7 +272,8 @@ async def edit_file(
     try:
         tmp.write_text(new_content, encoding="utf-8")
         tmp.replace(target)
-        return ToolResult(True, f"Düzenlendi: {path} ({count} eşleşme)")
+        warn = _syntax_check_warning(target, new_content)
+        return ToolResult(True, f"Düzenlendi: {path} ({count} eşleşme){warn}")
     except Exception as e:  # noqa: BLE001
         if tmp.exists():
             tmp.unlink(missing_ok=True)

@@ -363,6 +363,23 @@ class AgentRunner:
             rest = rest[-MAX_HISTORY_MESSAGES:]
             while rest and rest[0].get("role") == "tool":
                 rest = rest[1:]
+        # Context Hygiene: son 6 mesaj dışındaki dev tool çıktılarını otomatik sıkıştır
+        # (uzun sohbette 30B modelin bağlamı şişip kafası karışmasın).
+        cutoff = max(0, len(rest) - 6)
+        for idx in range(cutoff):
+            msg = rest[idx]
+            if msg.get("role") == "tool":
+                content = msg.get("content")
+                if isinstance(content, str) and len(content) > 1200:
+                    dropped = len(content) - 650
+                    rest[idx] = {
+                        **msg,
+                        "content": (
+                            f"{content[:400]}\n"
+                            f"... [bağlam temizliği: {dropped} karakter kısaltıldı] ...\n"
+                            f"{content[-250:]}"
+                        ),
+                    }
         self.history = [system_msg, *rest]
 
     @property
