@@ -70,7 +70,9 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Görevleri ajanlara dağıtır, durumu takip eder ve Mert'e raporlarsın. "
             "Pod start/stop sadece sen yaparsın. Kod yazmaz, merge etmezsin."
         ),
-        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
+        allowed_tool_roles=frozenset({
+            "fs_tools", "git_tools", "web_tools", "security_tools", "memory_tools", "swarm_tools",
+        }),
     ),
     AgentRole.GM: AgentDef(
         role=AgentRole.GM,
@@ -81,7 +83,9 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "ekibi koordine edersin. Acımasız eleştirmen. Kod yazmaz, merge etmezsin. "
             "Halüsinasyon raporu kesinlikle yok — sadece kanıtlanan bulgular."
         ),
-        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
+        allowed_tool_roles=frozenset({
+            "fs_tools", "git_tools", "web_tools", "security_tools", "memory_tools", "swarm_tools",
+        }),
     ),
     AgentRole.Y1: AgentDef(
         role=AgentRole.Y1,
@@ -91,7 +95,9 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Hız ve darboğaz denetimi. Hangi ajan hangi işi ne kadar sürede bitirdi, "
             "nerede tıkandı — bunu takip eder ve raporlarsın."
         ),
-        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
+        allowed_tool_roles=frozenset({
+            "fs_tools", "git_tools", "web_tools", "security_tools", "memory_tools", "swarm_tools",
+        }),
     ),
     AgentRole.Y2: AgentDef(
         role=AgentRole.Y2,
@@ -101,7 +107,9 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Karar kalitesi ve risk denetimi. Teknik kararların doğruluğunu, "
             "güvenlik risklerini ve geri alınamaz işlemleri denetlersin."
         ),
-        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
+        allowed_tool_roles=frozenset({
+            "fs_tools", "git_tools", "web_tools", "security_tools", "memory_tools", "swarm_tools",
+        }),
     ),
     AgentRole.H1: AgentDef(
         role=AgentRole.H1,

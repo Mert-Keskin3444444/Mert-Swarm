@@ -36,6 +36,17 @@ def test_pr_merge_has_no_shell_tools_access():
     assert "git_tools" in pr_merge.allowed_tool_roles
 
 
+def test_management_roles_see_fs_and_security_tools_read_only():
+    """Yönetici 2 düzeltmesi: GM/Y1/Y2/Koordinatör risk denetimi için fs_tools
+    (salt-okuma) ve security_tools (okuma) modüllerini görebilmeli (ince taneli
+    salt-okuma kısıtı registry.py'deki ilgili ToolSpec'lerde uygulanır)."""
+    for role in (AgentRole.COORDINATOR, AgentRole.GM, AgentRole.Y1, AgentRole.Y2):
+        defn = AGENTS[role]
+        assert "fs_tools" in defn.allowed_tool_roles, role
+        assert "security_tools" in defn.allowed_tool_roles, role
+        assert not defn.can_write_code
+
+
 def test_researcher_has_no_security_or_shell_access():
     researcher = AGENTS[AgentRole.RESEARCHER]
     assert "security_tools" not in researcher.allowed_tool_roles
