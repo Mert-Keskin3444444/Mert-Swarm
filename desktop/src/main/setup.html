@@ -8,12 +8,13 @@
       background: #0d1117; color: #e6edf3;
       font-family: -apple-system, "Segoe UI", sans-serif;
       display: flex; align-items: center; justify-content: center;
-      height: 100vh; padding: 32px;
+      min-height: 100vh; padding: 32px;
     }
-    .card { width: 100%; max-width: 420px; }
+    .card { width: 100%; max-width: 440px; }
     .logo { font-size: 28px; margin-bottom: 8px; }
     h1 { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
-    p  { font-size: 13px; color: #8b949e; margin-bottom: 24px; line-height: 1.5; }
+    h2 { font-size: 13px; font-weight: 700; margin-bottom: 4px; }
+    p  { font-size: 13px; color: #8b949e; margin-bottom: 20px; line-height: 1.5; }
     label { font-size: 12px; color: #8b949e; display: block; margin-bottom: 6px; }
     input {
       width: 100%; padding: 10px 12px;
@@ -23,8 +24,9 @@
       font-family: "JetBrains Mono", monospace;
     }
     input:focus { border-color: #388bfd; }
+    .field { margin-bottom: 10px; }
     button {
-      width: 100%; margin-top: 12px; padding: 10px;
+      width: 100%; margin-top: 4px; padding: 10px;
       background: #1f6feb; border: none; color: #fff;
       border-radius: 6px; font-size: 14px; font-weight: 600;
       cursor: pointer; transition: background 0.15s;
@@ -33,20 +35,69 @@
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     .error { margin-top: 10px; font-size: 12px; color: #f85149; }
     .hint  { margin-top: 8px; font-size: 11px; color: #484f58; }
+    .section {
+      border: 1px solid #30363d; border-radius: 8px; padding: 16px; margin-bottom: 16px;
+    }
+    .section.recommended { border-color: #1f6feb; }
+    .badge {
+      display: inline-block; font-size: 10px; color: #388bfd;
+      background: #0d1117; border: 1px solid #1f6feb; border-radius: 4px;
+      padding: 1px 6px; margin-left: 6px; vertical-align: middle;
+    }
+    details { margin-top: 4px; }
+    summary { font-size: 12px; color: #8b949e; cursor: pointer; margin-bottom: 10px; }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="logo">⚡</div>
     <h1>Mert Swarm'a Bağlan</h1>
-    <p>RunPod pod'unu aç ve aşağıya URL'ini yapıştır. Bağlantı kaydedilir, bir daha sormaz.</p>
-    <label>RunPod Sunucu URL'i</label>
-    <input id="url" type="url" placeholder="https://xxxx-7779.proxy.runpod.net"/>
-    <button id="btn" onclick="connect()">Bağlan</button>
-    <div class="error" id="err"></div>
-    <div class="hint">Pod kapalıysa önce RunPod panelinden başlat.</div>
+    <p>Pod kapalıysa otomatik açılır, vLLM + backend hazır olunca sohbet ekranına geçilir.</p>
+
+    <div class="section recommended">
+      <h2>Auto-Wake <span class="badge">Önerilen</span></h2>
+      <p style="margin-bottom:12px;">RunPod pod'unu açıp kapatmayı MertSwarm.exe kendisi yönetir.</p>
+      <div class="field">
+        <label>RunPod API Key</label>
+        <input id="runpodApiKey" type="password" placeholder="runpod api key"/>
+      </div>
+      <div class="field">
+        <label>Backend API Key</label>
+        <input id="backendApiKey" type="password" placeholder="pod açılışında baslat.sh'nin ürettiği anahtar"/>
+      </div>
+      <button id="wakeBtn" onclick="saveAndWake()">Kaydet &amp; Pod'u Uyandır</button>
+      <div class="error" id="wakeErr"></div>
+    </div>
+
+    <details>
+      <summary>Manuel URL ile bağlan (gelişmiş, opsiyonel)</summary>
+      <div class="field">
+        <label>RunPod Sunucu URL'i</label>
+        <input id="url" type="url" placeholder="https://xxxx-7779.proxy.runpod.net"/>
+      </div>
+      <button id="btn" onclick="connect()">Bağlan</button>
+      <div class="error" id="err"></div>
+    </details>
+    <div class="hint">Backend API Key: pod açılışında runpod/baslat.sh'nin otomatik ürettiği anahtar — pod'un sahibinden al.</div>
   </div>
   <script>
+    async function saveAndWake() {
+      const runpodApiKey = document.getElementById("runpodApiKey").value.trim();
+      const backendApiKey = document.getElementById("backendApiKey").value.trim();
+      if (!runpodApiKey) return;
+      const btn = document.getElementById("wakeBtn");
+      const err = document.getElementById("wakeErr");
+      btn.disabled = true;
+      btn.textContent = "Pod uyandırılıyor…";
+      err.textContent = "";
+      const res = await window.swarm.connect({ apiKey: runpodApiKey, backendApiKey });
+      if (!res.ok) {
+        err.textContent = res.error;
+        btn.disabled = false;
+        btn.textContent = "Kaydet & Pod'u Uyandır";
+      }
+    }
+
     async function connect() {
       const url = document.getElementById("url").value.trim();
       if (!url) return;
@@ -64,6 +115,9 @@
     }
     document.getElementById("url").addEventListener("keydown", e => {
       if (e.key === "Enter") connect();
+    });
+    document.getElementById("backendApiKey").addEventListener("keydown", e => {
+      if (e.key === "Enter") saveAndWake();
     });
   </script>
 </body>
