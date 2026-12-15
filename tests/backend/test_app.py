@@ -279,8 +279,73 @@ def test_websocket_sends_error_event_on_dispatch_timeout(monkeypatch):
         ws.send_json({"type": "chat", "role": "koordinator", "message": "merhaba"})
         ws.receive_json()  # stream_start
         error_event = ws.receive_json()
+        # PR #68'den önce burada bağlantı "streaming" durumunda kilitli
+        # kalıyordu: error event'ten sonra stream_end hiç gönderilmiyordu.
+        stream_end_event = ws.receive_json()
     assert error_event["type"] == "error"
     assert "zaman aşımına" in error_event["message"]
+    assert stream_end_event["type"] == "stream_end"
+
+
+def test_websocket_sends_stream_end_after_error_on_delegation_cycle(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        mock_engine = MagicMock()
+        mock_engine.get_status_snapshot.return_value = {}
+
+        async def _raising_stream_dispatch(role, message):
+            raise app_module.DelegationCycleError("h1")
+            yield  # pragma: no cover - jeneratörü işaretlemek için
+
+        mock_engine.stream_dispatch = _raising_stream_dispatch
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+
+        ws.receive_json()  # ilk status_update
+        ws.send_json({"type": "chat", "role": "koordinator", "message": "merhaba"})
+        ws.receive_json()  # stream_start
+        error_event = ws.receive_json()
+        stream_end_event = ws.receive_json()
+    assert error_event["type"] == "error"
+    assert "Delegasyon döngüsü" in error_event["message"]
+    assert stream_end_event["type"] == "stream_end"
+
+
+def test_websocket_sends_error_and_stream_end_on_unexpected_dispatch_exception(monkeypatch):
+    """PR #68: stream_dispatch'teki beklenmeyen (TimeoutError/DelegationCycleError
+    DIŞINDAKİ) bir istisna artık bağlantıyı sessizce düşürmek yerine
+    error+stream_end çifti gönderip istemciyi "Yanıt üretiliyor..."da
+    kilitli bırakmıyor."""
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        mock_engine = MagicMock()
+        mock_engine.get_status_snapshot.return_value = {}
+
+        async def _raising_stream_dispatch(role, message):
+            raise RuntimeError("vLLM beklenmedik şekilde çöktü")
+            yield  # pragma: no cover - jeneratörü işaretlemek için
+
+        mock_engine.stream_dispatch = _raising_stream_dispatch
+        mock_engine.close = AsyncMock()
+        mock_engine.reset_all_agents = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+
+        ws.receive_json()  # ilk status_update
+        ws.send_json({"type": "chat", "role": "koordinator", "message": "merhaba"})
+        ws.receive_json()  # stream_start
+        error_event = ws.receive_json()
+        stream_end_event = ws.receive_json()
+
+        # Bağlantı hâlâ açık ve kullanılabilir olmalı (önceki davranışta
+        # yakalanmayan istisna websocket'i çökertip kapatıyordu).
+        ws.send_json({"type": "reset"})
+        reset_done_event = ws.receive_json()
+    assert error_event["type"] == "error"
+    assert "Beklenmeyen hata" in error_event["message"]
+    assert stream_end_event["type"] == "stream_end"
+    assert reset_done_event["type"] == "reset_done"
 
 
 # ── /api/reset — masaüstü "yeni sohbet/konu" eylemi ─────────────────────────
