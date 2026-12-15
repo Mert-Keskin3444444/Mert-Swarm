@@ -263,12 +263,26 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                         "type": "error",
                         "message": "İşlem zaman aşımına uğradı, tekrar deneyin.",
                     })
+                    await websocket.send_json({"type": "stream_end", "full": full})
                     continue
                 except DelegationCycleError as exc:
                     await websocket.send_json({
                         "type": "error",
                         "message": f"Delegasyon döngüsü tespit edildi: {exc}",
                     })
+                    await websocket.send_json({"type": "stream_end", "full": full})
+                    continue
+                except Exception as exc:  # noqa: BLE001 - istemciyi sonsuza kadar "Yanıt üretiliyor..."da bırakmamak için
+                    # Beklenmeyen bir motor/vLLM hatası: istemcinin streaming durumunda
+                    # kilitli kalmaması için her zaman bir error + stream_end çifti
+                    # gönderilir (bkz. frontend useSwarm.js — stream_end olmadan
+                    # "streaming" hiç False olmuyor ve sohbet kutusu kalıcı olarak
+                    # kilitleniyordu).
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": f"Beklenmeyen hata: {exc}",
+                    })
+                    await websocket.send_json({"type": "stream_end", "full": full})
                     continue
                 await websocket.send_json({"type": "stream_end", "full": full})
                 await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})

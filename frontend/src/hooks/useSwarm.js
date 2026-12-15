@@ -20,6 +20,7 @@ export function useSwarm() {
   const [authError,   setAuthError]   = useState(false);
   const [streamBuffer, setStreamBuffer] = useState("");
   const [streaming,   setStreaming]   = useState(false);
+  const [lastError,   setLastError]   = useState(null);
   const ws = useRef(null);
 
   const connect = useCallback(() => {
@@ -29,15 +30,23 @@ export function useSwarm() {
     socket.onclose = (e) => {
       setConnected(false);
       setAuthError(e.code === WS_AUTH_CLOSE_CODE);
+      // Bağlantı sohbet akışı ortasında koparsa "streaming" sonsuza kadar
+      // true kalıp sohbet kutusunu kilitli bırakmasın — yeniden bağlanınca
+      // zaten sunucu tarafında da o isteğin devamı gelmeyecek.
+      setStreaming(false);
       setTimeout(connect, e.code === WS_AUTH_CLOSE_CODE ? 10000 : 3000);
     };
     socket.onerror = () => socket.close();
     socket.onmessage = (e) => {
       const msg = JSON.parse(e.data);
       if (msg.type === "status_update")  setAgentStatus(msg.data);
-      else if (msg.type === "stream_start") { setStreaming(true); setStreamBuffer(""); }
+      else if (msg.type === "stream_start") { setStreaming(true); setStreamBuffer(""); setLastError(null); }
       else if (msg.type === "stream_chunk") setStreamBuffer(p => p + msg.chunk);
       else if (msg.type === "stream_end")   setStreaming(false);
+      // Backend her zaman error'dan sonra stream_end de gönderir (bkz.
+      // backend/api/app.py), ama burada da streaming'i düşürmek "Yanıt
+      // üretiliyor..."da kalıcı kilitlenmeye karşı ikinci bir güvence.
+      else if (msg.type === "error") { setStreaming(false); setLastError(msg.message || "Bilinmeyen hata"); }
     };
     ws.current = socket;
   }, []);
@@ -49,5 +58,5 @@ export function useSwarm() {
       ws.current.send(JSON.stringify({ type: "chat", role, message }));
   }, []);
 
-  return { agentStatus, connected, authError, streamBuffer, streaming, sendMessage };
+  return { agentStatus, connected, authError, streamBuffer, streaming, lastError, sendMessage };
 }
