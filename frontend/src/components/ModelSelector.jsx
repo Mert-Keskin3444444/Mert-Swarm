@@ -1,10 +1,6 @@
-import React from "react";
+import React, { useState } from "react";
 import { Check, Download, HardDrive, Lock, Trash2 } from "lucide-react";
 import { useModels } from "../hooks/useModels";
-
-function sizeLabel(model) {
-  return `${model.vramGb} GB VRAM · ${model.diskGb} GB disk`;
-}
 
 function downloadLabel(status) {
   if (status === "downloaded") return "İndirildi";
@@ -12,13 +8,13 @@ function downloadLabel(status) {
   return "İndirilecek";
 }
 
-function ModelCard({ model, switching, onSwitch, onDeleteCache }) {
-  const disabled = !model.a40Supported;
+function ModelCard({ model, switching, onSwitch, onDeleteCache, cacheError }) {
+  const disabled = !model.selectable;
   const canDeleteCache = model.downloadStatus === "downloaded" && !model.active;
 
   return (
     <div style={{
-      display: "flex", flexDirection: "column", gap: 6, minWidth: 200,
+      display: "flex", flexDirection: "column", gap: 6, minWidth: 190,
       border: `1px solid ${model.active ? "var(--accent-soft)" : "var(--border)"}`,
       borderRadius: "var(--radius-sm)", padding: "8px 10px",
       background: model.active ? "var(--bg-hover)" : "var(--bg-deep)",
@@ -30,7 +26,6 @@ function ModelCard({ model, switching, onSwitch, onDeleteCache }) {
         <span style={{ fontSize: 13, fontWeight: 600 }}>{model.name}</span>
       </div>
       <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{model.badge}</span>
-      <span style={{ fontSize: 11, color: "var(--text-dim)" }}>{sizeLabel(model)}</span>
       <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
         <HardDrive size={11} color="var(--text-dim)" />
         <span style={{ fontSize: 11, color: model.downloadStatus === "downloaded" ? "var(--green)" : "var(--text-dim)" }}>
@@ -75,14 +70,27 @@ function ModelCard({ model, switching, onSwitch, onDeleteCache }) {
           )}
         </div>
       )}
+      {cacheError && <span style={{ fontSize: 10, color: "var(--red)" }}>{cacheError}</span>}
     </div>
   );
 }
 
 export default function ModelSelector() {
-  const { models, switching, switchStatus, switchMessage, switchModel, deleteCache } = useModels();
+  const {
+    models, vllmReady, diskFreeGb, switching, switchStatus, switchMessage,
+    switchModel, deleteCache,
+  } = useModels();
+  const [cacheErrors, setCacheErrors] = useState({});
 
   if (!models.length) return null;
+
+  async function handleDeleteCache(modelId) {
+    setCacheErrors(prev => ({ ...prev, [modelId]: null }));
+    const result = await deleteCache(modelId);
+    if (!result.ok) {
+      setCacheErrors(prev => ({ ...prev, [modelId]: result.message || "Cache silinemedi." }));
+    }
+  }
 
   return (
     <div style={{ borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
@@ -97,11 +105,19 @@ export default function ModelSelector() {
           {switchMessage}
         </div>
       )}
-      <div style={{ display: "flex", gap: 8, padding: "10px 16px", overflowX: "auto" }}>
+      <div style={{ display: "flex", gap: 8, padding: "10px 16px", overflowX: "auto", alignItems: "flex-start" }}>
         {models.map(model => (
           <ModelCard key={model.id} model={model} switching={switching}
-            onSwitch={switchModel} onDeleteCache={deleteCache} />
+            onSwitch={switchModel} onDeleteCache={handleDeleteCache}
+            cacheError={cacheErrors[model.id]} />
         ))}
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, marginLeft: "auto",
+          alignSelf: "center", fontSize: 10, color: "var(--text-dim)", whiteSpace: "nowrap" }}>
+          {diskFreeGb != null && <span>Disk boş: {diskFreeGb} GB</span>}
+          <span style={{ color: vllmReady ? "var(--green)" : "var(--yellow)" }}>
+            vLLM {vllmReady ? "hazır" : "hazırlanıyor"}
+          </span>
+        </div>
       </div>
     </div>
   );

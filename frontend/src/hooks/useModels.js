@@ -2,16 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 
 // FAZ 4 — Model Seçici veri katmanı.
 //
-// API sözleşmesi (H2 ile koordine edilecek, henüz main'de değil):
-//   GET    /api/models           -> { activeModelId: string, models: Model[] }
+// API sözleşmesi (H2 ile netleşti, thread cmsg_019UNDam6MyYHZakJE68R16rQoNcBDUPFisV7Xfty8PysY):
+//   GET    /api/models           -> { activeModelId, vllmReady, diskFreeGb, models: Model[] }
 //   POST   /api/models/switch    -> body { modelId } -> { ok, status: "switching"|"error", message? }
 //   DELETE /api/models/:id/cache -> { ok, message? }
+//     (aktif model ve emniyet-kemeri modeli silinemez — backend ok:false + message döner)
 //
 // Model = {
 //   id, name, badge,            // "Qwen3-Coder", "30B MoE · Native Tools"
-//   vramGb, diskGb,
 //   downloadStatus,              // "downloaded" | "not_downloaded" | "downloading"
-//   a40Supported,                // false → pasif, sadece bilgi kartı
+//   a40Supported, selectable,    // selectable:false → pasif, sadece bilgi kartı (a40Supported:false iken hep false)
 //   active,
 // }
 //
@@ -24,33 +24,31 @@ const _MOCK_MODELS = [
     id: "qwen3-coder-30b-moe",
     name: "Qwen3-Coder",
     badge: "30B MoE · Native Tools",
-    vramGb: 24,
-    diskGb: 58,
     downloadStatus: "downloaded",
     a40Supported: true,
+    selectable: true,
     active: true,
   },
   {
     id: "qwen2.5-coder-32b-awq",
     name: "Qwen2.5-Coder",
     badge: "32B AWQ · Emniyet Kemeri",
-    vramGb: 19,
-    diskGb: 21,
     downloadStatus: "downloaded",
     a40Supported: true,
+    selectable: true,
     active: false,
   },
   {
-    id: "qwen4",
+    id: "qwen4-35b-a3b",
     name: "Qwen 4",
-    badge: "Yakında A40",
-    vramGb: 40,
-    diskGb: 80,
+    badge: "A40 vLLM desteği bekleniyor",
     downloadStatus: "not_downloaded",
     a40Supported: false,
+    selectable: false,
     active: false,
   },
 ];
+const _MOCK_DISK_FREE_GB = 312;
 
 async function _fetchJson(url, opts) {
   const resp = await fetch(url, opts);
@@ -61,6 +59,8 @@ async function _fetchJson(url, opts) {
 export function useModels() {
   const [models, setModels] = useState([]);
   const [activeModelId, setActiveModelId] = useState(null);
+  const [vllmReady, setVllmReady] = useState(true);
+  const [diskFreeGb, setDiskFreeGb] = useState(null);
   const [usingMock, setUsingMock] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [switchStatus, setSwitchStatus] = useState(""); // "" | "switching" | "error"
@@ -71,11 +71,15 @@ export function useModels() {
       const data = await _fetchJson("/api/models");
       setModels(data.models || []);
       setActiveModelId(data.activeModelId ?? null);
+      setVllmReady(data.vllmReady ?? true);
+      setDiskFreeGb(data.diskFreeGb ?? null);
       setUsingMock(false);
     } catch {
       // H2'nin endpoint'i henüz main'de değil — mock veriyle devam et.
       setModels(_MOCK_MODELS);
       setActiveModelId(_MOCK_MODELS.find(m => m.active)?.id ?? null);
+      setVllmReady(true);
+      setDiskFreeGb(_MOCK_DISK_FREE_GB);
       setUsingMock(true);
     }
   }, []);
@@ -130,5 +134,8 @@ export function useModels() {
     }
   }, [usingMock, load]);
 
-  return { models, activeModelId, usingMock, switching, switchStatus, switchMessage, switchModel, deleteCache };
+  return {
+    models, activeModelId, vllmReady, diskFreeGb, usingMock,
+    switching, switchStatus, switchMessage, switchModel, deleteCache,
+  };
 }
