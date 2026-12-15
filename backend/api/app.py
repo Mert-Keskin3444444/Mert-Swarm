@@ -116,10 +116,28 @@ engine: SwarmEngine | None = None
 # sunabilir, true olunca sohbete geçebilir.
 _vllm_ready = False
 
+# Soğuk başlangıç profiling (Mert'in talebi, 2026-12-15): baslat.sh ve
+# start_vllm_a40.sh kendi aşamalarını bu dosyaya yazıyor; vLLM'in GERÇEKTEN
+# hazır olduğu an (/health ilk kez 200 döndüğünde) tek doğrulanmış "bitiş"
+# çizgisidir — onu da aynı dosyaya tek seferlik yazarak üç ayrı sürecin
+# logunu tek bir soğuk-başlangıç zaman çizelgesinde birleştirir.
+_PROFILE_LOG = "/workspace/.swarm_cold_start_profile.log"
+
+
+def _profile_log(line: str) -> None:
+    try:
+        with open(_PROFILE_LOG, "a", encoding="utf-8") as f:
+            import datetime
+
+            f.write(f"[PROFILE backend] {datetime.datetime.now().isoformat()}  {line}\n")
+    except OSError:
+        pass
+
 
 async def _vllm_readiness_watcher() -> None:
     global _vllm_ready
     url = f"{LLM_BASE_URL.rstrip('/')}/health"
+    was_ready = False
     async with httpx.AsyncClient(timeout=2.0) as client:
         while True:
             try:
@@ -127,6 +145,9 @@ async def _vllm_readiness_watcher() -> None:
                 _vllm_ready = resp.status_code == 200
             except Exception:  # noqa: BLE001 — vLLM henüz ayakta değil, normal
                 _vllm_ready = False
+            if _vllm_ready and not was_ready:
+                _profile_log("vLLM GERÇEKTEN hazır (ilk kez /health 200) — soğuk başlangıç bitiş çizgisi")
+            was_ready = _vllm_ready
             # Henüz hazır değilken sık (2s), hazır olduktan sonra seyrek (10s) yokla.
             await asyncio.sleep(2.0 if not _vllm_ready else 10.0)
 
@@ -140,6 +161,7 @@ async def lifespan(app: FastAPI):
     swarm_tools.set_engine(engine)
     asyncio.create_task(idle_watcher())
     watcher_task = asyncio.create_task(_vllm_readiness_watcher())
+    _profile_log("backend (FastAPI) hazır — UI erişilebilir olmalı (vLLM hâlâ ayrı yükleniyor olabilir)")
     yield
     watcher_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
