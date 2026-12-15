@@ -95,6 +95,20 @@ fi
 # Build başarılıysa yeni hash'i kalıcı yaz (bir sonraki açılış bunu atlasın).
 echo "$NEW_BUILD_HASH" > "$BUILD_HASH_FILE"
 
+# 3b. .env erken okunur ki kalıcı model seçimi (LLM_MODEL/VLLM_* — bkz.
+#     backend/api/models.py model-switch) vLLM supervisor'a doğru değerle
+#     ulaşsın. Önceden bu satır adım 4b'de, supervisor başladıktan SONRA
+#     çalışıyordu; bu yüzden .env üzerinden model değiştirmek cold-start'ta
+#     hiçbir zaman etkili olmuyordu (supervisor hep sabit varsayılanı görüyordu).
+ENV_FILE="$WORKSPACE/.env"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+export LLM_MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
+
 # 4. vLLM başlat (arka planda) — çıktısı kalıcı bir log dosyasına yönlendirilir
 #    (önceden hiçbir yere redirect edilmiyordu, bu yüzden sessiz çökmelerde
 #    kök neden incelenemiyordu) ve bir supervisor döngüsü ile sarmalanır:
@@ -102,7 +116,7 @@ echo "$NEW_BUILD_HASH" > "$BUILD_HASH_FILE"
 #    yeniden başlatılır. VLLM_PID burada supervisor döngüsünün PID'idir, gerçek
 #    vLLM sunucu süreci değil — durdur.sh bu yüzden supervisor'ı durdurmanın
 #    yanında gerçek süreci de `pkill -f` ile ayrıca temizler (bkz. durdur.sh).
-echo "[4/6] vLLM başlatılıyor (Qwen2.5-Coder-32B-AWQ)..."
+echo "[4/6] vLLM başlatılıyor ($LLM_MODEL)..."
 RUNTIME_DIR="$WORKSPACE/.swarm_runtime"
 mkdir -p "$RUNTIME_DIR"
 VLLM_LOG="$RUNTIME_DIR/vllm.log"
@@ -142,13 +156,7 @@ echo "    vLLM arka planda yükleniyor (log: $VLLM_LOG) — backend bunu bekleme
 #     (güvenlik açığı kapatıldı). Zaten set edilmişse veya .env'de kayıtlıysa
 #     dokunulmaz; yoksa güçlü rastgele bir anahtar üretilip .env'e kalıcı
 #     yazılır (pod yeniden başlasa bile aynı anahtar kullanılmaya devam eder).
-ENV_FILE="$WORKSPACE/.env"
-if [ -f "$ENV_FILE" ]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
-fi
+#     .env zaten adım 3b'de okundu, burada tekrar okunmuyor.
 if [ -z "${MERT_SWARM_API_KEY:-}" ]; then
   echo "[4b/6] MERT_SWARM_API_KEY ayarlı değil — yeni anahtar üretiliyor..."
   MERT_SWARM_API_KEY="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -164,7 +172,7 @@ export MERT_SWARM_API_KEY
 echo "[5/6] FastAPI backend başlatılıyor (port $PORT)..."
 source "$VENV/bin/activate"
 export LLM_BASE_URL="http://localhost:8000"
-export LLM_MODEL="Qwen/Qwen2.5-Coder-32B-Instruct-AWQ"
+# LLM_MODEL adım 3b'de zaten export edildi (vLLM supervisor'la aynı değer).
 export UI_DIST="$WORKSPACE/frontend/dist"
 # Auto-sleep: RUNPOD_API_KEY ve RUNPOD_POD_ID ortam değişkenlerini ayarla
 # (RunPod konteynerinde $RUNPOD_POD_ID otomatik gelir)
