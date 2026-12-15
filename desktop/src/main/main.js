@@ -12,6 +12,7 @@ const http   = require("http");
 const { autoUpdater } = require("electron-updater");
 const { ensurePodRunning, stopPod } = require("./runpod_manager");
 const { resolveSafe } = require("./sync_guard");
+const { apiKeyFromUrl, backendUrl: _backendUrl } = require("./backend_url");
 
 // ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
 // Kullanıcı hiçbir şey yapmaz: açılışta ve her 10 dk'da bir kontrol edilir,
@@ -100,7 +101,9 @@ function httpGetJson(url, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     try {
       const mod = url.startsWith("https") ? https : http;
-      const req = mod.get(url, { timeout: timeoutMs }, (res) => {
+      const apiKey = apiKeyFromUrl(url);
+      const headers = apiKey ? { "x-api-key": apiKey } : {};
+      const req = mod.get(url, { timeout: timeoutMs, headers }, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
           reject(new Error(`HTTP ${res.statusCode}: ${url}`));
@@ -363,7 +366,7 @@ ipcMain.handle("save-project-to-folder", async (_event, folderArg) => {
   const rootAbs = path.resolve(targetFolder);
   try {
     fs.mkdirSync(rootAbs, { recursive: true });
-    const listing = await httpGetJson(`${cfg.runpodUrl}/api/project/files`);
+    const listing = await httpGetJson(_backendUrl(cfg.runpodUrl, "/api/project/files"));
     const files = Array.isArray(listing?.files) ? listing.files : [];
     let saved = 0;
     let skipped = 0;
@@ -372,7 +375,7 @@ ipcMain.handle("save-project-to-folder", async (_event, folderArg) => {
       if (!dest) { skipped++; continue; }
       let fileRes;
       try {
-        fileRes = await httpGetJson(`${cfg.runpodUrl}/api/project/file?path=${encodeURIComponent(relPath)}`);
+        fileRes = await httpGetJson(_backendUrl(cfg.runpodUrl, `/api/project/file?path=${encodeURIComponent(relPath)}`));
       } catch {
         skipped++;
         continue;
