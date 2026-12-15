@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const https = require("https");
 const { EventEmitter } = require("events");
-const { ensurePodRunning, createPod } = require("../src/main/runpod_manager");
+const { ensurePodRunning, createPod, listPods } = require("../src/main/runpod_manager");
 
 /**
  * https.request'i, gönderilen GraphQL sorgusuna göre yanıt veren sahte bir
@@ -19,8 +19,13 @@ function mockHttps(responder) {
       callback(res);
       const parsed = JSON.parse(req._body);
       const result = responder(parsed);
+      // responder normalde JSON.stringify edilecek bir obje döner (statusCode
+      // 200 varsayılır). Hata senaryolarını da test edebilmek için {__raw,
+      // __statusCode} şekilli özel bir sonuç da döndürebilir.
+      res.statusCode = result && result.__statusCode !== undefined ? result.__statusCode : 200;
+      const bodyText = result && result.__raw !== undefined ? result.__raw : JSON.stringify(result);
       process.nextTick(() => {
-        res.emit("data", JSON.stringify(result));
+        res.emit("data", bodyText);
         res.emit("end");
       });
     };
@@ -186,4 +191,68 @@ test("ensurePodRunning: pod zaten RUNNING ise hiçbir şey başlatılmaz/silinme
   const podId = await ensurePodRunning("fake-key", "vol-1", "bash baslat.sh", () => {});
   assert.equal(podId, "running-pod");
   assert.deepEqual(calls, ["listPods"]);
+});
+
+test("listPods: RunPod gateway tekil {error: ...} ile (GraphQL {errors:[...]} değil) döndüğünde anlaşılır bir hata fırlatılır (canlı A40 'Cannot read properties of undefined (reading myself)' bug raporu)", async (t) => {
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(() => ({ __statusCode: 401, error: "Unauthorized" }))
+  );
+
+  await assert.rejects(
+    () => listPods("fake-key"),
+    (err) => {
+      assert.match(err.message, /Unauthorized/);
+      return true;
+    }
+  );
+});
+
+test("listPods: HTTP hata kodu + gövdede ne 'errors' ne 'error' ne 'data' varsa anlaşılır bir hata fırlatılır (undefined.myself çökmesi önlenir)", async (t) => {
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(() => ({ __statusCode: 429, __raw: "Too Many Requests" }))
+  );
+
+  await assert.rejects(
+    () => listPods("fake-key"),
+    (err) => {
+      assert.match(err.message, /HTTP 429/);
+      return true;
+    }
+  );
+});
+
+test("listPods: 200 OK ama data alanı eksikse (ör. {}) 'reading myself' TypeError'ı yerine anlaşılır hata fırlatılır", async (t) => {
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(() => ({}))
+  );
+
+  await assert.rejects(
+    () => listPods("fake-key"),
+    (err) => {
+      assert.match(err.message, /data alanı yok/);
+      return true;
+    }
+  );
+});
+
+test("listPods: data.myself null/eksikse (geçersiz API key senaryosu) anlaşılır hata fırlatılır", async (t) => {
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(() => ({ data: { myself: null } }))
+  );
+
+  await assert.rejects(
+    () => listPods("fake-key"),
+    (err) => {
+      assert.match(err.message, /API Key geçerli mi/);
+      return true;
+    }
+  );
 });

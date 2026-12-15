@@ -25,13 +25,39 @@ function gqlRequest(apiKey, query, variables = {}) {
         let data = "";
         res.on("data", (d) => (data += d));
         res.on("end", () => {
+          // Canlı testte "Cannot read properties of undefined (reading
+          // 'myself')" hatası yakalandı: RunPod API gateway rate-limit/auth
+          // hatalarında GraphQL spesifikasyonundaki {errors:[...]} yerine
+          // tekil {error: "..."} ya da boş/HTTP hata gövdesi döndürebiliyor.
+          // Eski kod sadece json.errors (çoğul) kontrol ediyordu, bu durumda
+          // hiçbir reject tetiklenmeden json.data (undefined) resolve
+          // ediliyordu — çağıran taraf (listPods vb.) undefined.myself ile
+          // çöküyordu. Artık hem HTTP status hem her iki hata şekli hem de
+          // data alanının gerçekten var olup olmadığı kontrol ediliyor.
+          let json;
           try {
-            const json = JSON.parse(data);
-            if (json.errors) reject(new Error(json.errors[0].message));
-            else resolve(json.data);
+            json = JSON.parse(data);
           } catch (e) {
-            reject(e);
+            reject(new Error(`RunPod API geçersiz yanıt döndürdü (HTTP ${res.statusCode}): ${data.slice(0, 200)}`));
+            return;
           }
+          if (json.errors && json.errors.length) {
+            reject(new Error(json.errors[0]?.message || "RunPod API GraphQL hatası döndürdü."));
+            return;
+          }
+          if (json.error) {
+            reject(new Error(typeof json.error === "string" ? json.error : JSON.stringify(json.error)));
+            return;
+          }
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            reject(new Error(`RunPod API hata döndürdü (HTTP ${res.statusCode}): ${data.slice(0, 200)}`));
+            return;
+          }
+          if (json.data === undefined) {
+            reject(new Error(`RunPod API beklenmeyen yanıt döndürdü (data alanı yok): ${data.slice(0, 200)}`));
+            return;
+          }
+          resolve(json.data);
         });
       }
     );
@@ -48,6 +74,9 @@ async function listPods(apiKey) {
       id name desiredStatus runtime { uptimeInSeconds gpus { id gpuUtilPercent } }
     } } }
   `);
+  if (!data?.myself) {
+    throw new Error("RunPod API hesap bilgisi döndürmedi — API Key geçerli mi kontrol edin.");
+  }
   return data.myself.pods;
 }
 
