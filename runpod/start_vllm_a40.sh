@@ -72,14 +72,25 @@ fi
 
 if [ "$NEEDS_INSTALL" = "1" ]; then
   if command -v uv >/dev/null 2>&1; then
+    # `uv venv` pip'i varsayılan olarak venv'e KURMAZ ("seedsiz" mod).
+    # Önceki sürüm venv'i önce yaratıp sonra `$PYTHON_BIN -m ensurepip`
+    # ile pip'i içine kurmaya çalışıyordu ama bu adım bazı ortamlarda
+    # sessizce (`|| true` ile yutularak) başarısız oluyor, böylece bir
+    # sonraki `$PIP_BIN install` satırı "pip: not found" ile çöküyordu —
+    # canlı A40 testinde ikinci kez yakalanan regresyon. Çözüm: pip'e
+    # hiç ihtiyaç duymadan doğrudan `uv pip install --python` ile venv'in
+    # python'una kuruyoruz (uv kendi paket yöneticisi, ayrı bir pip
+    # ikili dosyası gerektirmez).
     uv venv "$VENV_DIR" --python 3.11
+    echo "[vLLM] vllm + huggingface_hub + fastsafetensors kuruluyor (uv pip install, ilk açılış ~4GB)..."
+    uv pip install --python "$PYTHON_BIN" -q vllm huggingface_hub fastsafetensors
   else
     python3 -m venv "$VENV_DIR"
+    "$PYTHON_BIN" -m ensurepip --upgrade
+    "$PIP_BIN" install -q -U pip
+    echo "[vLLM] vllm + huggingface_hub + fastsafetensors kuruluyor (ilk açılış, ~4GB)..."
+    "$PIP_BIN" install -q vllm huggingface_hub fastsafetensors
   fi
-  "$PYTHON_BIN" -m ensurepip --upgrade >/dev/null 2>&1 || true
-  "$PIP_BIN" install -q -U pip
-  echo "[vLLM] vllm + huggingface_hub + fastsafetensors kuruluyor (ilk açılış, ~4GB)..."
-  "$PIP_BIN" install -q vllm huggingface_hub fastsafetensors
   if ! "$PYTHON_BIN" -c "import vllm" 2>/dev/null; then
     echo "[vLLM] HATA: kurulumdan sonra bile vllm içe aktarılamıyor, başlatılmıyor." >&2
     exit 1
