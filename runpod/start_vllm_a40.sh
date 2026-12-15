@@ -31,6 +31,7 @@ set -euo pipefail
 # sampler'a dönerek JIT derlemesini tamamen devre dışı bırakıyoruz — bkz.
 # vLLM'in kendi uyarı mesajı (topk_topp_sampler.py).
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
+export VLLM_TORCH_COMPILE_LEVEL="${VLLM_TORCH_COMPILE_LEVEL:-0}"
 
 # Soğuk başlangıç profiling (Mert'in talebi): bu script kendi alt-süreci
 # olarak çalıştığı için baslat.sh'ın PROFILE_LOG/stage() fonksiyonunu
@@ -74,7 +75,7 @@ NEEDS_INSTALL=0
 if [ ! -x "$PYTHON_BIN" ]; then
   echo "[vLLM] Kalıcı venv bulunamadı, oluşturuluyor → $VENV_DIR"
   NEEDS_INSTALL=1
-elif ! "$PYTHON_BIN" -c "import vllm" 2>/dev/null; then
+elif [ ! -d "$VENV_DIR/lib/python3.11/site-packages/vllm" ] && ! "$PYTHON_BIN" -c "import vllm" 2>/dev/null; then
   # Venv/python ikili dosyası var ama vllm paketi içe aktarılamıyor —
   # önceki bir kurulumun yarıda kesilmiş/bozuk kalıntısı (ör. pip
   # ikili dosyası bile eksik). Sadece "python çalıştırılabilir mi"
