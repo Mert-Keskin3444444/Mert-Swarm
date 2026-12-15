@@ -91,7 +91,18 @@ async function terminatePod(apiKey, podId) {
 
 /**
  * Yeni A40 pod aç (kalıcı volume ile).
- * @param {string} volumeId  - esp5gmxb9r
+ *
+ * Canlı testte RunPod GraphQL şu hatayla reddetti: "Field \"volumeId\" is
+ * not defined by type \"PodFindAndDeployOnDemandInput\". Did you mean
+ * \"volumeInGb\" or \"volumeKey\"?" — `PodFindAndDeployOnDemandInput`
+ * kalıcı network volume'ü `volumeId` değil `networkVolumeId` + bir mount
+ * path (`volumeMountPath`) ile alıyor; `containerStartCommand` de bu
+ * input tipinde yok, başlatma komutu `dockerArgs` ile gönderiliyor.
+ * `volumeInGb` (ayrı, ephemeral volume boyutu) burada 0 — zaten 600GB'lık
+ * kalıcı network volume (`esp5gmxb9r`) bağlanıyor, ikinci bir ephemeral
+ * volume istenmiyor.
+ *
+ * @param {string} volumeId  - esp5gmxb9r (kalıcı network volume)
  * @param {string} startCmd  - /workspace/mert-swarm/runpod/baslat.sh
  */
 async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
@@ -106,17 +117,19 @@ async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
       name: "mert-swarm",
       imageName: "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04",
       gpuTypeId: "NVIDIA A40",
+      gpuCount: 1,
       cloudType: "SECURE",
+      dataCenterId: "CA-MTL-1",
       startSsh: false,
       ports,
-      volumeId,
+      networkVolumeId: volumeId,
+      volumeMountPath: "/workspace",
       containerDiskInGb: 50,
-      volumeInGb: 600,
+      volumeInGb: 0,
       minVcpuCount: 4,
       minMemoryInGb: 16,
-      dockerArgs: "",
+      dockerArgs: `bash -c '${startCmd}'`,
       env: [],
-      containerStartCommand: startCmd,
     },
   });
   return data.podFindAndDeployOnDemand;
@@ -169,4 +182,4 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus) {
   }
 }
 
-module.exports = { ensurePodRunning, stopPod, getPodStatus, listPods };
+module.exports = { ensurePodRunning, stopPod, getPodStatus, listPods, createPod };

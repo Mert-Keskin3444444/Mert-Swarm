@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const https = require("https");
 const { EventEmitter } = require("events");
-const { ensurePodRunning } = require("../src/main/runpod_manager");
+const { ensurePodRunning, createPod } = require("../src/main/runpod_manager");
 
 /**
  * https.request'i, gönderilen GraphQL sorgusuna göre yanıt veren sahte bir
@@ -77,6 +77,29 @@ test("ensurePodRunning: GPU yetersiz hatasında eski EXITED pod SİLİNMEZ (CLAU
     statuses.some((s) => s.includes("kapalı")),
     "durum mesajı eski podun kapalı bırakıldığını açıkça belirtmeli"
   );
+});
+
+test("createPod: PodFindAndDeployOnDemandInput RunPod'un kabul ettiği alanları gönderir (canlı A40 testi bug raporu)", async (t) => {
+  let sentInput = null;
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ variables }) => {
+      sentInput = variables.input;
+      return { data: { podFindAndDeployOnDemand: { id: "new-pod", desiredStatus: "RUNNING" } } };
+    })
+  );
+
+  await createPod("fake-key", { volumeId: "esp5gmxb9r", startCmd: "/workspace/mert-swarm/runpod/baslat.sh" });
+
+  assert.equal(sentInput.networkVolumeId, "esp5gmxb9r", "volumeId değil networkVolumeId kullanılmalı");
+  assert.equal(sentInput.volumeMountPath, "/workspace");
+  assert.equal(sentInput.volumeInGb, 0, "600GB kalıcı network volume zaten bağlı, ayrı ephemeral volume istenmemeli");
+  assert.equal(sentInput.gpuCount, 1);
+  assert.equal(sentInput.dataCenterId, "CA-MTL-1");
+  assert.equal(sentInput.volumeId, undefined, "geçersiz volumeId alanı artık gönderilmemeli");
+  assert.equal(sentInput.containerStartCommand, undefined, "geçersiz containerStartCommand alanı artık gönderilmemeli");
+  assert.equal(sentInput.dockerArgs, "bash -c '/workspace/mert-swarm/runpod/baslat.sh'");
 });
 
 test("ensurePodRunning: pod zaten RUNNING ise hiçbir şey başlatılmaz/silinmez", async (t) => {

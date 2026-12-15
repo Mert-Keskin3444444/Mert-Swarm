@@ -56,7 +56,12 @@ autoUpdater.on("error", (e) => console.error("[auto-update] Hata:", e.message));
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
 
 function loadConfig() {
-  try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); }
+  try {
+    const raw = fs.readFileSync(CONFIG_PATH, "utf8");
+    // Bazı editörler/araçlar config.json'u UTF-8 BOM ile yazabilir — BOM'lu
+    // JSON.parse SyntaxError atar ve kullanıcı sessizce sıfır config'e düşer.
+    return JSON.parse(raw.replace(/^﻿/, ""));
+  }
   catch { return { runpodApiKey: "", backendApiKey: "", volumeId: "esp5gmxb9r", podId: "", runpodUrl: "", stopOnClose: true }; }
 }
 function saveConfig(c) {
@@ -339,9 +344,11 @@ ipcMain.handle("connect", async (event, payload) => {
   const url = isPlainUrl ? payload : payload?.runpodUrl;
   const apiKey = isPlainUrl ? undefined : payload?.apiKey;
   const volumeId = isPlainUrl ? undefined : payload?.volumeId;
+  const backendApiKey = isPlainUrl ? undefined : payload?.backendApiKey;
 
-  if (apiKey)   cfg.runpodApiKey = apiKey;
-  if (volumeId) cfg.volumeId     = volumeId;
+  if (apiKey)        cfg.runpodApiKey  = apiKey;
+  if (volumeId)       cfg.volumeId     = volumeId;
+  if (backendApiKey)  cfg.backendApiKey = backendApiKey;
 
   if (apiKey) {
     // API key verildi: tam Auto-Wake akışını kullan (pod yönetimi dahil).
