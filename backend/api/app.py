@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.agents.engine import SwarmEngine
+from backend.agents.engine import DelegationCycleError, SwarmEngine
 from backend.agents.roles import AgentRole
 from backend.api.desktop_update import router as desktop_update_router
 from backend.auto_sleep import idle_watcher, touch
@@ -129,7 +129,18 @@ async def chat(req: ChatRequest, x_api_key: str | None = Header(default=None)):
         role = AgentRole(req.role)
     except ValueError:
         role = AgentRole.COORDINATOR
-    reply = await engine.dispatch(role, req.message)
+    try:
+        reply = await engine.dispatch(role, req.message)
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="İşlem zaman aşımına uğradı, tekrar deneyin.",
+        ) from exc
+    except DelegationCycleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Delegasyon döngüsü tespit edildi: {exc}",
+        ) from exc
     await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
     return {"role": role.value, "reply": reply}
 
@@ -164,9 +175,22 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                     role = AgentRole.COORDINATOR
                 await websocket.send_json({"type": "stream_start", "role": role.value})
                 full = ""
-                async for chunk in engine.stream_dispatch(role, msg["message"]):
-                    full += chunk
-                    await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+                try:
+                    async for chunk in engine.stream_dispatch(role, msg["message"]):
+                        full += chunk
+                        await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+                except TimeoutError:
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "İşlem zaman aşımına uğradı, tekrar deneyin.",
+                    })
+                    continue
+                except DelegationCycleError as exc:
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": f"Delegasyon döngüsü tespit edildi: {exc}",
+                    })
+                    continue
                 await websocket.send_json({"type": "stream_end", "full": full})
                 await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
     except WebSocketDisconnect:
