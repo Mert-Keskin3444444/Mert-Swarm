@@ -1,8 +1,13 @@
 """backend/tools/web_tools.py — SSRF koruması, HTTP/arama/fetch ve registry entegrasyonu testleri."""
+import base64
 import builtins
+import http.server
+import json
 import socket
 import sys
+import threading
 import types
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -486,6 +491,81 @@ async def test_browser_preview_allows_safe_navigation(monkeypatch):
     result = await web_tools.browser_preview("https://example.com")
     assert result.ok
     assert screenshot_calls == [True]
+
+
+# ── Gerçek Chromium entegrasyon testi (mock YOK) ────────────────────────────
+#
+# Yukarıdaki testlerin hepsi `playwright.async_api`'yi tamamen mock'luyor —
+# bu, `browser_preview`'ün Playwright API'sini doğru çağırdığını kanıtlar ama
+# gerçek bir Chromium'un fiilen açılıp sayfayı render ettiğini, konsol
+# loglarını yakaladığını ve geçerli bir PNG ürettiğini KANITLAMAZ (CLAUDE.md
+# CLAIM≠PROOF kuralına göre bu bir açıktı — Y1'in "odak kilidi" bulgusu).
+#
+# SSRF korumasının kendi testleri yukarıda zaten var; bu test SADECE
+# Playwright entegrasyonunun gerçek bir tarayıcıyla çalıştığını doğruluyor,
+# bu yüzden `_validate_url`'u bu testte bilinçli olarak devre dışı bırakıp
+# yerel bir HTTP sunucusuna (127.0.0.1) gidiyor. CI'da gerçek Chromium
+# kurulu değilse (`playwright install --with-deps chromium` adımı eksikse)
+# test sessizce geçmez — net bir mesajla `skip` edilir.
+
+@contextmanager
+def _local_http_page(html: bytes):
+    """Verilen HTML'i localhost'ta rastgele bir portta sunan gerçek bir HTTP
+    sunucusu başlatır (bağlam yöneticisinden çıkınca kapanır)."""
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html)
+
+        def log_message(self, *_args):
+            pass  # test çıktısını kirletmesin
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_browser_preview_real_chromium_renders_page_and_captures_console(monkeypatch):
+    """Gerçek (mock'suz) Chromium ile uçtan uca: yerel bir sayfayı açar,
+    console.log'u yakalar ve geçerli bir PNG ekran görüntüsü üretir."""
+    page_html = b"""<!DOCTYPE html><html><body>
+    <script>console.log('mert_swarm_canli_test_123');</script>
+    <h1>canli test</h1>
+    </body></html>"""
+
+    # SSRF koruması zaten ayrı testlerle kanıtlanmış (bkz. yukarı) — burada
+    # SADECE Playwright/Chromium entegrasyonunu test etmek için yerel sunucuya
+    # izin veriyoruz.
+    monkeypatch.setattr(web_tools, "_validate_url", lambda url: None)
+
+    with _local_http_page(page_html) as port:
+        try:
+            result = await web_tools.browser_preview(f"http://127.0.0.1:{port}/")
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"Gerçek Chromium bu ortamda çalıştırılamadı: {e}")
+
+    if not result.ok and "Executable doesn't exist" in result.output:
+        pytest.skip(
+            "Chromium kurulu değil — CI'da `playwright install --with-deps "
+            f"chromium` adımı eksik olabilir: {result.output}"
+        )
+
+    assert result.ok, result.output
+    data = json.loads(result.output)
+    png_bytes = base64.b64decode(data["screenshot_base64"])
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"  # gerçek bir PNG imzası
+    assert any("mert_swarm_canli_test_123" in line for line in data["console"])
+    assert data["errors"] == []
+    assert data["blocked_requests"] == []
 
 
 # ── Registry entegrasyonu ───────────────────────────────────────────────────
