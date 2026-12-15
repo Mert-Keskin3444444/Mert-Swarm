@@ -2,15 +2,22 @@ name: Auto Release
 
 # Otonom release pipeline: desktop/package.json'daki `version` main'e
 # ulaştığında (PR merge) bu sürüm için "v<version>" tag'i henüz yoksa
-# otomatik oluşturup pushlar. Bu tag push, build-installer.yml'nin
-# `on: push: tags: ["v*.*.*"]` tetikleyicisini devreye sokar ve asıl
-# (pahalı, windows-latest) electron-builder --publish always build+release'i
-# ORADA yapar — burada araç çoğaltılmıyor, sadece ne zaman tag atılacağına
-# karar veriliyor.
+# otomatik oluşturup pushlar, ardından build-installer.yml'yi `workflow_call`
+# ile DOĞRUDAN çağırıp electron-builder --publish always build+release'ini
+# tetikler.
+#
+# ÖNEMLİ (CTO denetim bulgusu): varsayılan GITHUB_TOKEN ile yapılan bir
+# `git push origin <tag>`, GitHub'ın anti-recursion kuralı yüzünden BAŞKA
+# bir workflow'un `on: push: tags:[...]` tetikleyicisini ASLA tetiklemez.
+# Yani tag atılır ama build-installer.yml hiç çalışmaz, installer hiç
+# derlenmez. Bunun için build-installer.yml'ye `workflow_call` desteği
+# eklendi ve burada `uses:` ile açıkça çağrılıyor — push event'ine güvenmek
+# yerine.
 #
 # Artık elle tag push YOK: sürüm, normal bir PR'da desktop/package.json'da
 # elle (veya başka bir workflow'da) artırılıp main'e merge edilir; bu
-# workflow o PR merge olduğu an otonom olarak tag'i atar.
+# workflow o PR merge olduğu an otonom olarak tag'i atar VE build+publish'i
+# tetikler.
 
 on:
   push:
@@ -30,6 +37,9 @@ permissions:
 jobs:
   tag-if-new-version:
     runs-on: ubuntu-latest
+    outputs:
+      tag: v${{ steps.version.outputs.version }}
+      created: ${{ steps.check.outputs.exists == 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -75,5 +85,13 @@ jobs:
           if [ "$EXISTS" = "true" ]; then
             echo "$TAG zaten mevcut, yeni tag/release atlanıyor."
           else
-            echo "$TAG oluşturuldu ve pushlandı — build-installer.yml otonom olarak devralacak (electron-builder --publish always)."
+            echo "$TAG oluşturuldu ve pushlandı — build-and-publish job'ı build-installer.yml'yi workflow_call ile çağırıp devralacak."
           fi
+
+  build-and-publish:
+    needs: tag-if-new-version
+    if: needs.tag-if-new-version.outputs.created == 'true'
+    uses: ./.github/workflows/build-installer.yml
+    with:
+      release_tag: ${{ needs.tag-if-new-version.outputs.tag }}
+    secrets: inherit
