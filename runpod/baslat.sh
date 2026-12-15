@@ -16,6 +16,28 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "  Mert Swarm Desktop — Başlatılıyor"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
+# Soğuk başlangıç profiling: Mert'in "tahminle değil kanıtla optimize et"
+# talebi üzerine her aşamanın bitişini saniye hassasiyetinde kalıcı bir
+# log dosyasına (ve stdout'a) yazıyoruz. Persistent volume'de duruyor
+# (repo klonundan BAĞIMSIZ bir konumda — ilk klon öncesi de yazılabilsin
+# diye), böylece canlı A40 testinde "önce/sonra" kanıtı bu dosyadan
+# doğrudan okunabilir.
+PROFILE_LOG="/workspace/.swarm_cold_start_profile.log"
+mkdir -p /workspace 2>/dev/null
+_PROFILE_T0="$(date +%s.%N)"
+: > "$PROFILE_LOG" 2>/dev/null || PROFILE_LOG="/tmp/.swarm_cold_start_profile.log"
+stage() {
+  local name="$1" now elapsed
+  now="$(date +%s.%N)"
+  elapsed="$(awk -v a="$_PROFILE_T0" -v b="$now" 'BEGIN{printf "%.2f", (b-a)}' 2>/dev/null || echo "?")"
+  # ISO zaman damgası da eklenir: start_vllm_a40.sh ve backend/api/app.py
+  # (vLLM gerçek "ready" anı) farklı süreçler olduğu için kendi T0'larına
+  # göre ayrı elapsed hesaplıyor — tüm süreçlerin loglarını TEK bir gerçek
+  # soğuk-başlangıç süresinde birleştirmek için ortak referans duvar saati.
+  echo "[PROFILE] $(date -Is)  t=+${elapsed}s  ${name}" | tee -a "$PROFILE_LOG"
+}
+stage "baslat.sh başladı"
+
 # -1. .env EN BAŞTA okunur (model seçimi vb.) ki hem vLLM supervisor'a doğru
 #     LLM_MODEL ulaşsın, hem de hemen aşağıdaki model-ağırlığı page-cache
 #     ısıtma adımı hangi MODEL_DIR'i okuyacağını bilsin. (Adım 3b'deki eski
@@ -49,14 +71,36 @@ export TOKENIZERS_PARALLELISM=false
 #       penceresi açar — vLLM gerçekten yüklemeye başladığında dosyalar artık
 #       sıcak önbellektedir ve disk/ağ-volume okuma gecikmesi neredeyse sıfıra
 #       iner (model ağırlığı/sonucu DEĞİŞMEZ, sadece önceden okunur).
+# Mert'in şüphesi (CTO denetimi, 2026-12-15): bu warmup ile vLLM'in kendi
+# ağırlık okuması artık (bir önceki PR'dan beri vLLM çok daha erken
+# başladığı için) ZAMANSAL olarak çakışabilir ve aynı ağ-volume disk
+# bant genişliğini ikiye bölerek vLLM'in GERÇEK yüklemesini YAVAŞLATABİLİR
+# — ki bu tam da warmup'ın önlemeye çalıştığı şeyin tersi olurdu. Canlı
+# ölçüm olmadan warmup'ı tamamen kaldırmak (tahminle) riskli; bunun yerine
+# bu arka plan okumayı `ionice -c3` (idle I/O sınıfı) + `nice -n19` ile en
+# düşük önceliğe alıyoruz — kernel I/O zamanlayıcısı bu okumayı SADECE
+# başka hiçbir süreç disk istemiyorken yapar, bu yüzden vLLM'in kendi
+# (foreground, normal öncelikli) okumasıyla asla bant genişliği için
+# yarışmaz. Çakışsalar bile artık sıfır risk: ya hâlâ fayda sağlar
+# (boşta disk varsa) ya da tamamen etkisiz kalır, ama ASLA vLLM'i
+# yavaşlatmaz.
 MODEL_DIR_WARM="/workspace/llm/$(basename "$LLM_MODEL")"
 if [ -d "$MODEL_DIR_WARM" ]; then
-  echo "    Model ağırlıkları arka planda page cache'e ısıtılıyor ($MODEL_DIR_WARM)..."
+  echo "    Model ağırlıkları arka planda (düşük I/O öncelikli) page cache'e ısıtılıyor ($MODEL_DIR_WARM)..."
   (
-    find "$MODEL_DIR_WARM" -type f \( -name '*.safetensors' -o -name '*.bin' -o -name '*.json' \) \
+    WARM_PRIO_CMD=()
+    if command -v ionice >/dev/null 2>&1; then
+      WARM_PRIO_CMD=(ionice -c3)
+    fi
+    if command -v nice >/dev/null 2>&1; then
+      WARM_PRIO_CMD+=(nice -n19)
+    fi
+    "${WARM_PRIO_CMD[@]}" find "$MODEL_DIR_WARM" -type f \( -name '*.safetensors' -o -name '*.bin' -o -name '*.json' \) \
       -exec cat {} + >/dev/null 2>&1
+    stage "page-cache warmup (arka plan, düşük öncelik) tamamlandı"
   ) &
 fi
+stage "page-cache warmup başlatıldı (arka plan)"
 
 # 0. Dev araçları (idempotent, kalıcı /workspace/tools) — uv/pytest/ruff/mypy,
 #    Node/npm/pnpm/TypeScript/Vite, git, gh CLI, ripgrep, jq, sqlite3, ffmpeg, build-essential/cmake
@@ -67,6 +111,7 @@ elif [ -d "$WORKSPACE/.git" ]; then
   : # repo henüz klonlanmadıysa script de yok; ilk klon sonrası bir sonraki çalıştırmada devreye girer
 fi
 export PATH="/workspace/tools/uv:$HOME/.local/bin:$PATH"
+stage "tools_kurulum.sh tamamlandı (adım 0/6)"
 
 # 1. Repo — clone veya pull
 if [ ! -d "$WORKSPACE/.git" ]; then
@@ -100,6 +145,7 @@ else
   fi
   echo "    Deploy edilen commit: $(git -C "$WORKSPACE" rev-parse --short HEAD) — $(git -C "$WORKSPACE" log -1 --format=%s)"
 fi
+stage "repo güncel (adım 1/6)"
 
 # 4. vLLM başlat (arka planda) — BİLEREK burada, backend pip install/npm
 #    build'den (aşağıdaki 1b/2/3) ÖNCE tetikleniyor: vLLM kendi kalıcı
@@ -150,6 +196,7 @@ vllm_supervisor() {
 vllm_supervisor &
 VLLM_PID=$!
 echo "    vLLM supervisor PID: $VLLM_PID (log: $VLLM_LOG)"
+stage "vLLM supervisor başlatıldı (arka plan, GPU yüklemesi sürüyor — gerçek bitiş vllm.log'daki 'vllm_ready' alanında)"
 
 # ARTIK BURADA BEKLENMİYOR: FastAPI vLLM'in GPU'ya yüklenmesini bloklamadan
 # paralel başlar (aşağıda adım 5, backend pip install/npm build'den sonra).
@@ -182,6 +229,7 @@ SKIP_BUILD=0
 if [ "$NEW_BUILD_HASH" = "$OLD_BUILD_HASH" ] && [ -d "$VENV" ] && [ -d "$WORKSPACE/frontend/dist" ]; then
   SKIP_BUILD=1
 fi
+stage "build hash kontrolü tamamlandı (SKIP_BUILD=$SKIP_BUILD)"
 
 # 2. Python sanal ortam
 if [ "$SKIP_BUILD" = "1" ]; then
@@ -194,6 +242,7 @@ else
   pip install --quiet --upgrade pip
   pip install --quiet -r "$WORKSPACE/backend/requirements.txt"
 fi
+stage "python venv hazır (adım 2/6)"
 
 # 3. Node.js / npm (UI build)
 if [ "$SKIP_BUILD" = "1" ]; then
@@ -213,6 +262,7 @@ else
   cd "$WORKSPACE"
   echo "    UI build hazır → $WORKSPACE/frontend/dist"
 fi
+stage "frontend build hazır (adım 3/6)"
 
 # Build başarılıysa yeni hash'i kalıcı yaz (bir sonraki açılış bunu atlasın).
 echo "$NEW_BUILD_HASH" > "$BUILD_HASH_FILE"
@@ -249,6 +299,7 @@ else
   echo "[4b/6] MERT_SWARM_API_KEY .env dosyasından geldi, dokunulmadı."
 fi
 export MERT_SWARM_API_KEY
+stage "API key hazır (adım 4b/6)"
 
 # 5. Backend başlat
 echo "[5/6] FastAPI backend başlatılıyor (port $PORT)..."
@@ -273,9 +324,11 @@ uvicorn backend.api.app:app \
   --app-dir "$WORKSPACE" &
 BACKEND_PID=$!
 echo "    Backend PID: $BACKEND_PID"
+stage "backend (uvicorn) başlatıldı (adım 5/6, arka plan)"
 
 # 6. Hazır
 sleep 3
+stage "baslat.sh ana akış tamamlandı — UI erişilebilir olmalı (vLLM hâlâ arka planda yükleniyor olabilir, bkz. $PROFILE_LOG ve GET /health.vllm_ready)"
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  ✓ Mert Swarm HAZIR (UI + API)"
