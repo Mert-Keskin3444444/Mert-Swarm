@@ -16,6 +16,37 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "  Mert Swarm Desktop — Başlatılıyor"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
+# -1. .env EN BAŞTA okunur (model seçimi vb.) ki hem vLLM supervisor'a doğru
+#     LLM_MODEL ulaşsın, hem de hemen aşağıdaki model-ağırlığı page-cache
+#     ısıtma adımı hangi MODEL_DIR'i okuyacağını bilsin. (Adım 3b'deki eski
+#     konum kaldırıldı — aşağıdaki adımların hepsinden önce olması lazımdı.)
+ENV_FILE="$WORKSPACE/.env"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+export LLM_MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
+export TOKENIZERS_PARALLELISM=false
+
+# -0.5. Model ağırlıklarını (zaten diskteyse) arka planda OS sayfa
+#       önbelleğine ısıt. Aşağıdaki tools_kurulum/venv/npm adımları dakikalar
+#       sürebiliyor ve bu süre boyunca disk tamamen boşta kalıyordu; model
+#       dosyalarını (büyük .safetensors parçaları) şimdiden `cat >/dev/null`
+#       ile bir kere okuyup page cache'e almak, bu adımlarla ÇAKIŞAN bir I/O
+#       penceresi açar — vLLM gerçekten yüklemeye başladığında dosyalar artık
+#       sıcak önbellektedir ve disk/ağ-volume okuma gecikmesi neredeyse sıfıra
+#       iner (model ağırlığı/sonucu DEĞİŞMEZ, sadece önceden okunur).
+MODEL_DIR_WARM="/workspace/llm/$(basename "$LLM_MODEL")"
+if [ -d "$MODEL_DIR_WARM" ]; then
+  echo "    Model ağırlıkları arka planda page cache'e ısıtılıyor ($MODEL_DIR_WARM)..."
+  (
+    find "$MODEL_DIR_WARM" -type f \( -name '*.safetensors' -o -name '*.bin' -o -name '*.json' \) \
+      -exec cat {} + >/dev/null 2>&1
+  ) &
+fi
+
 # 0. Dev araçları (idempotent, kalıcı /workspace/tools) — uv/pytest/ruff/mypy,
 #    Node/npm/pnpm/TypeScript/Vite, git, gh CLI, ripgrep, jq, sqlite3, ffmpeg, build-essential/cmake
 echo "[0/6] Geliştirme araçları kontrol ediliyor..."
@@ -95,20 +126,6 @@ fi
 # Build başarılıysa yeni hash'i kalıcı yaz (bir sonraki açılış bunu atlasın).
 echo "$NEW_BUILD_HASH" > "$BUILD_HASH_FILE"
 
-# 3b. .env erken okunur ki kalıcı model seçimi (LLM_MODEL/VLLM_* — bkz.
-#     backend/api/models.py model-switch) vLLM supervisor'a doğru değerle
-#     ulaşsın. Önceden bu satır adım 4b'de, supervisor başladıktan SONRA
-#     çalışıyordu; bu yüzden .env üzerinden model değiştirmek cold-start'ta
-#     hiçbir zaman etkili olmuyordu (supervisor hep sabit varsayılanı görüyordu).
-ENV_FILE="$WORKSPACE/.env"
-if [ -f "$ENV_FILE" ]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
-fi
-export LLM_MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
-
 # 4. vLLM başlat (arka planda) — çıktısı kalıcı bir log dosyasına yönlendirilir
 #    (önceden hiçbir yere redirect edilmiyordu, bu yüzden sessiz çökmelerde
 #    kök neden incelenemiyordu) ve bir supervisor döngüsü ile sarmalanır:
@@ -156,7 +173,7 @@ echo "    vLLM arka planda yükleniyor (log: $VLLM_LOG) — backend bunu bekleme
 #     (güvenlik açığı kapatıldı). Zaten set edilmişse veya .env'de kayıtlıysa
 #     dokunulmaz; yoksa güçlü rastgele bir anahtar üretilip .env'e kalıcı
 #     yazılır (pod yeniden başlasa bile aynı anahtar kullanılmaya devam eder).
-#     .env zaten adım 3b'de okundu, burada tekrar okunmuyor.
+#     .env zaten en başta (adım -1) okundu, burada tekrar okunmuyor.
 if [ -z "${MERT_SWARM_API_KEY:-}" ]; then
   echo "[4b/6] MERT_SWARM_API_KEY ayarlı değil — yeni anahtar üretiliyor..."
   MERT_SWARM_API_KEY="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -172,7 +189,7 @@ export MERT_SWARM_API_KEY
 echo "[5/6] FastAPI backend başlatılıyor (port $PORT)..."
 source "$VENV/bin/activate"
 export LLM_BASE_URL="http://localhost:8000"
-# LLM_MODEL adım 3b'de zaten export edildi (vLLM supervisor'la aynı değer).
+# LLM_MODEL en başta (adım -1) zaten export edildi (vLLM supervisor'la aynı değer).
 export UI_DIST="$WORKSPACE/frontend/dist"
 # Auto-sleep: RUNPOD_API_KEY ve RUNPOD_POD_ID ortam değişkenlerini ayarla
 # (RunPod konteynerinde $RUNPOD_POD_ID otomatik gelir)
