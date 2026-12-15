@@ -148,9 +148,12 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus) {
       return existing.id;
     } catch (err) {
       if (err.message.includes("insufficient") || err.message.includes("capacity")) {
-        onStatus("GPU yetersiz — eski pod siliniyor, yenisi açılıyor…");
-        await terminatePod(apiKey, existing.id);
-        // Yeni pod aç
+        // CLAUDE.md #2.4 (RunPod Maliyet Anayasası): "EXITED pod 'GPU yok'
+        // hatası alınırsa eski EXITED podu SİLMEYE ÇALIŞMA — kapalı ($0)
+        // bırak, aynı volume ile yeni A40 aç." Eski kod burada terminatePod()
+        // çağırıyordu — bu kurala doğrudan aykırıydı. Eski pod EXITED ($0)
+        // olarak bırakılır, sadece aynı kalıcı volume ile yeni bir pod açılır.
+        onStatus("GPU yetersiz — eski pod kapalı ($0) bırakılıyor, aynı volume ile yenisi açılıyor…");
         const newPod = await createPod(apiKey, { volumeId, startCmd });
         onStatus(`Yeni pod açıldı: ${newPod.id}`);
         return newPod.id;

@@ -7,6 +7,7 @@ tahmin/keşfedilirse tam yetkisiz erişim). Her yeni router kendi kontrolünü
 YAZMAZ, bu modülden import eder.
 """
 import os
+import secrets
 
 from fastapi import HTTPException, status
 
@@ -19,5 +20,13 @@ def check_api_key(key: str | None) -> None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MERT_SWARM_API_KEY yapılandırılmamış — güvenlik nedeniyle erişim reddedildi.",
         )
-    if key != MERT_SWARM_API_KEY:
+    # secrets.compare_digest: '!=' karakter karakter kısa devre yapar ve
+    # anahtarın doğru bilinen önekinin uzunluğuna göre ölçülebilir bir
+    # zamanlama farkı bırakır (timing-attack yüzeyi) — RunPod proxy URL'si
+    # herkese açık olduğundan bu karşılaştırma sabit zamanlı olmalı.
+    # compare_digest, non-ASCII içeren `str` çiftlerini reddeder (TypeError) —
+    # bayt dizisine çevirerek herhangi bir anahtar değeriyle güvenli çalışır.
+    if key is None or not secrets.compare_digest(
+        key.encode("utf-8"), MERT_SWARM_API_KEY.encode("utf-8")
+    ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Geçersiz API anahtarı.")
