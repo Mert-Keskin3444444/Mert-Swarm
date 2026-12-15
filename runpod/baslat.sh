@@ -75,8 +75,30 @@ if [ ! -d "$WORKSPACE/.git" ]; then
   # İlk klondan hemen sonra araçları da kur (bir önceki adımda script henüz yoktu)
   [ -f "$WORKSPACE/runpod/tools_kurulum.sh" ] && bash "$WORKSPACE/runpod/tools_kurulum.sh"
 else
-  echo "[1/6] Repo güncelleniyor (git pull)..."
-  git -C "$WORKSPACE" pull --rebase --autostash
+  echo "[1/6] Repo güncelleniyor (git fetch + reset --hard origin)..."
+  # CTO denetim bulgusu (canlı pod qmbkrlzbt7d7f8/9hrknkuz5plj2a, 2026-12-15):
+  # `git pull --rebase --autostash` kalıcı volume'deki committed OLMAYAN
+  # (ör. elle çalıştırılmış eski bir `npm install`den kalma)
+  # frontend/package-lock.json gibi "stray" bir dosyayla karşılaşınca
+  # "untracked working tree files would be overwritten" hatasıyla
+  # SESSİZCE başarısız oluyordu (script `set +e` ile çalıştığı için script
+  # durmuyor, sadece bu adım hiçbir şey yapmadan geçiliyordu) — pod main'e
+  # giden PR'lar merge olsa bile haftalarca ESKİ koddan çalışmaya devam
+  # ediyordu. Artık deploy her zaman origin/main ile BİREBİR eşleşsin diye
+  # sert reset + stray dosya temizliği yapılıyor; kalıcı/oluşturulan
+  # dizinler (venv, çalışma zamanı logları, build çıktıları, .env) hariç
+  # tutuluyor.
+  BRANCH="$(git -C "$WORKSPACE" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+  if git -C "$WORKSPACE" fetch origin "$BRANCH"; then
+    git -C "$WORKSPACE" reset --hard "origin/$BRANCH"
+    git -C "$WORKSPACE" clean -fd \
+      -e .env -e '.env.*' -e .venv -e .swarm_runtime -e .build_hash \
+      -e frontend/dist -e frontend/node_modules -e desktop/node_modules -e node_modules \
+      -e backend/db
+  else
+    echo "[1/6] UYARI: git fetch başarısız — mevcut (muhtemelen eski) kod ile devam ediliyor." >&2
+  fi
+  echo "    Deploy edilen commit: $(git -C "$WORKSPACE" rev-parse --short HEAD) — $(git -C "$WORKSPACE" log -1 --format=%s)"
 fi
 
 # 1b. Akıllı build atlaması: requirements.txt + frontend/package-lock.json +
