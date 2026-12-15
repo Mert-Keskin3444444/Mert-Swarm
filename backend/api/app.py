@@ -25,7 +25,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.agents.engine import DelegationCycleError, SwarmEngine
+from backend.agents.engine import (
+    DelegationCycleError,
+    MaxToolIterationsError,
+    SwarmEngine,
+)
 from backend.agents.roles import AgentRole
 from backend.api import auth
 from backend.api.auth import check_api_key as _check_api_key
@@ -261,6 +265,15 @@ async def chat(req: ChatRequest, x_api_key: str | None = Header(default=None)):
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Delegasyon döngüsü tespit edildi: {exc}",
         ) from exc
+    except MaxToolIterationsError as exc:
+        # H1'in PR #82'si: görev MAX_TOOL_ITERATIONS turunda da bitmezse artık
+        # sessizce yarım bir yanıt değil, bu istisna fırlatılıyor — 504
+        # (zaman aşımı) ve 409 (delegasyon döngüsü) ile aynı ailede, ayrı bir
+        # 503 ile ayırt ediliyor (bkz. PR #36'nın aynı deseni).
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Görev tamamlanamadı: {exc}",
+        ) from exc
     await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
     return {"role": role.value, "reply": reply}
 
@@ -337,6 +350,13 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                     await websocket.send_json({
                         "type": "error",
                         "message": f"Delegasyon döngüsü tespit edildi: {exc}",
+                    })
+                    await websocket.send_json({"type": "stream_end", "full": full})
+                    continue
+                except MaxToolIterationsError as exc:
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": f"Görev tamamlanamadı: {exc}",
                     })
                     await websocket.send_json({"type": "stream_end", "full": full})
                     continue

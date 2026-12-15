@@ -337,6 +337,24 @@ def test_api_chat_returns_409_on_delegation_cycle(monkeypatch):
     assert resp.status_code == 409
 
 
+def test_api_chat_returns_503_on_max_tool_iterations(monkeypatch):
+    """H1'in PR #82'si: MAX_TOOL_ITERATIONS turunda da bitmeyen bir görev
+    artık MaxToolIterationsError fırlatıyor — /api/chat bunu çıplak 500
+    yerine temiz 503'e çevirmeli (PR #36'nın aynı deseni)."""
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        mock_engine = MagicMock()
+        mock_engine.dispatch = AsyncMock(side_effect=app_module.MaxToolIterationsError("h1"))
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+        resp = client.post(
+            "/api/chat",
+            json={"role": "koordinator", "message": "merhaba"},
+            headers={"x-api-key": "gizli-anahtar"},
+        )
+    assert resp.status_code == 503
+
+
 def test_websocket_sends_error_event_on_dispatch_timeout(monkeypatch):
     monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
     client = TestClient(app_module.app)
@@ -386,6 +404,31 @@ def test_websocket_sends_stream_end_after_error_on_delegation_cycle(monkeypatch)
         stream_end_event = ws.receive_json()
     assert error_event["type"] == "error"
     assert "Delegasyon döngüsü" in error_event["message"]
+    assert stream_end_event["type"] == "stream_end"
+
+
+def test_websocket_sends_stream_end_after_error_on_max_tool_iterations(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        mock_engine = MagicMock()
+        mock_engine.get_status_snapshot.return_value = {}
+
+        async def _raising_stream_dispatch(role, message):
+            raise app_module.MaxToolIterationsError("h1")
+            yield  # pragma: no cover - jeneratörü işaretlemek için
+
+        mock_engine.stream_dispatch = _raising_stream_dispatch
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+
+        ws.receive_json()  # ilk status_update
+        ws.send_json({"type": "chat", "role": "koordinator", "message": "merhaba"})
+        ws.receive_json()  # stream_start
+        error_event = ws.receive_json()
+        stream_end_event = ws.receive_json()
+    assert error_event["type"] == "error"
+    assert "Görev tamamlanamadı" in error_event["message"]
     assert stream_end_event["type"] == "stream_end"
 
 
