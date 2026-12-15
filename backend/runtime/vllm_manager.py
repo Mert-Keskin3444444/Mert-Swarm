@@ -87,15 +87,18 @@ async def switch_model(
     global _current_process
     _kill_existing_vllm()
 
-    env_overrides = {"LLM_MODEL": repo}
-    if quantization:
-        env_overrides["VLLM_QUANTIZATION"] = quantization
-    if tool_call_parser:
-        env_overrides["VLLM_TOOL_CALL_PARSER"] = tool_call_parser
-    if max_model_len is not None:
-        env_overrides["VLLM_MAX_MODEL_LEN"] = str(max_model_len)
-    if max_seqs is not None:
-        env_overrides["VLLM_MAX_SEQS"] = str(max_seqs)
+    # Bu dört anahtar HER switch'te açıkça yazılır (boş string ile de olsa) —
+    # aksi halde önceki modelin değeri (ör. VLLM_QUANTIZATION=awq_marlin)
+    # .env'de kalıp, kuantize OLMAYAN bir sonraki modele yanlışlıkla
+    # uygulanabilirdi (bkz. backend/config/models.json'daki "future" rolündeki
+    # quantization=null modeller).
+    env_overrides = {
+        "LLM_MODEL": repo,
+        "VLLM_QUANTIZATION": quantization or "",
+        "VLLM_TOOL_CALL_PARSER": tool_call_parser or "",
+        "VLLM_MAX_MODEL_LEN": str(max_model_len) if max_model_len is not None else "",
+        "VLLM_MAX_SEQS": str(max_seqs) if max_seqs is not None else "",
+    }
     _write_env_overrides(env_overrides)
 
     env = os.environ.copy()
