@@ -12,4 +12,14 @@ echo "Swarm durduruluyor..."
 pkill -f "vllm.entrypoints.openai.api_server" 2>/dev/null && echo "  vLLM sunucu süreci durduruldu"
 pkill -f "runpod/start_vllm_a40.sh" 2>/dev/null
 rm -f /tmp/swarm_backend.pid /tmp/swarm_vllm.pid
+
+# FAZ 3 — Sıfır Şişme: süreçler öldürüldükten SONRA (yukarıda) çalışır, bu
+# yüzden hâlâ yazılmakta olan bir log dosyasını silme riski yok. __pycache__,
+# eski loglar ve yetim worktree dizinlerini temizler.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if command -v python3 &>/dev/null && [ -f "$SCRIPT_DIR/cleanup.py" ]; then
+  echo "Diskte temizlik yapılıyor (cleanup.py)..."
+  python3 "$SCRIPT_DIR/cleanup.py" || echo "  [UYARI] cleanup.py başarısız oldu, devam ediliyor."
+fi
+
 echo "Tamamlandı."
