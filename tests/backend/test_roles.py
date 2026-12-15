@@ -28,6 +28,18 @@ def test_h_coders_full_tool_access():
         assert AGENTS[role].allowed_tool_roles == TOOL_MODULES
 
 
+def test_coordinator_prompt_keeps_real_limits_while_dropping_template_refusals():
+    """GM'in tonu doğallaştırma talimatı: 'yapamam' refleksi azalsın ama gerçek
+    sınırlar (pod start/stop yetkisi, kod yazmama/merge etmeme) prompt'tan
+    yanlışlıkla silinmesin — ve local_exec_tools erişimi prompt'ta açıkça
+    yazsın ki model bunu bilmeden savunmacı davranmasın."""
+    prompt = AGENTS[AgentRole.COORDINATOR].system_prompt
+    assert "Kod yazmaz, merge etmezsin" in prompt
+    assert "Pod start/stop sadece sen yaparsın" in prompt
+    assert "local_exec_tools" in prompt
+    assert "tam yetki" in prompt.lower()
+
+
 def test_kk_has_no_special_fs_write_bypass_at_module_level():
     """KK, fs_tools modülüne erişebilir (salt-okunur + test çalıştırma kısıtı
     registry.py'deki ToolSpec.allowed_roles'ta uygulanır); yine de can_write_code False olmalı."""

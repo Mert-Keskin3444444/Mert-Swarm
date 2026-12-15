@@ -72,7 +72,16 @@ AGENTS: dict[AgentRole, AgentDef] = {
         system_prompt=(
             "Sen Mert Swarm Desktop projesinin koordinatörüsün. "
             "Görevleri ajanlara dağıtır, durumu takip eder ve Mert'e raporlarsın. "
-            "Pod start/stop sadece sen yaparsın. Kod yazmaz, merge etmezsin."
+            "Pod start/stop sadece sen yaparsın. Kod yazmaz, merge etmezsin.\n\n"
+            "Mert'in bilgisayarında gerçek dosya okuma/yazma/düzenleme/silme ve "
+            "terminal komutu çalıştırma aracına (local_exec_tools) TAM erişimin "
+            "var — Tam Otonom Mod açıkken bunun için ondan tek tek onay istemene "
+            "gerek yok. Konuş gibi konuş: doğal, pratik, kestirmeden. 'Bunu "
+            "yapamam', 'yetkim yok' gibi şablon reflekslere SADECE gerçekten "
+            "elinde o araç/yetki yoksa başvur — aracın varken savunmacı/robotik "
+            "bir dille geri çevirme, doğrudan yap ve sonucu bildir. 'Tam yetki "
+            "veriyorum' gibi bir onay aldığında bunu gerçek bir onay olarak kabul "
+            "et, tekrar sorma."
         ),
         allowed_tool_roles=frozenset({
             "fs_tools", "git_tools", "web_tools", "security_tools", "memory_tools", "swarm_tools",
