@@ -139,17 +139,36 @@ export TRANSFORMERS_OFFLINE=1
 # ağırlıkları DEĞİŞMEZ, sadece diskten GPU'ya kopyalama şekli değişir.
 # Kurulu değilse ya da vLLM sürümü desteklemiyorsa sessizce varsayılana
 # (safetensors, tek iş parçacıklı) düş — asla başlatmayı engellemez.
-LOAD_FORMAT_ARGS=()
-if "$PYTHON_BIN" -c "import fastsafetensors" 2>/dev/null \
-   && "$PYTHON_BIN" -c "
+#
+# Bu kontrol `vllm.config`'i içe aktarıyor, ki bu da torch/CUDA dahil
+# vLLM'in AYNI ağır import zincirini ayrı bir Python sürecinde İKİNCİ
+# KEZ tetikliyordu (asıl sunucu süreci birazdan zaten aynısını yapacak)
+# — "neden her açılış yavaş" sorusunda ölçülen gerçek bir katkı (canlı
+# A40 podunda bu tek kontrol ~20sn+ sürdü). Venv ömrü boyunca sonuç
+# değişmediği için (aynı vllm+fastsafetensors sürümü) sonuç venv'in
+# içine tek seferlik önbelleklenip sonraki her açılışta ÖNBELLEKTEN
+# okunuyor; venv yeniden kurulduğunda (NEEDS_INSTALL=1 → rm -rf
+# "$VENV_DIR") önbellek de onunla birlikte siliniyor, bu yüzden stale
+# kalamaz.
+FASTST_CACHE="$VENV_DIR/.fastsafetensors_supported"
+if [ ! -f "$FASTST_CACHE" ]; then
+  if "$PYTHON_BIN" -c "import fastsafetensors" 2>/dev/null \
+     && "$PYTHON_BIN" -c "
 import sys
 from vllm.config import LoadFormat
 sys.exit(0 if 'fastsafetensors' in [f.value for f in LoadFormat] else 1)
 " 2>/dev/null; then
-  echo "[vLLM] fastsafetensors bulundu, hızlı ağırlık yükleme etkin."
+    echo "1" > "$FASTST_CACHE"
+  else
+    echo "0" > "$FASTST_CACHE"
+  fi
+fi
+LOAD_FORMAT_ARGS=()
+if [ "$(cat "$FASTST_CACHE" 2>/dev/null)" = "1" ]; then
+  echo "[vLLM] fastsafetensors bulundu, hızlı ağırlık yükleme etkin (önbellekten)."
   LOAD_FORMAT_ARGS=(--load-format fastsafetensors)
 else
-  echo "[vLLM] fastsafetensors yok/desteklenmiyor, varsayılan safetensors yükleme kullanılacak."
+  echo "[vLLM] fastsafetensors yok/desteklenmiyor, varsayılan safetensors yükleme kullanılacak (önbellekten)."
 fi
 
 echo "[vLLM] Sunucu başlatılıyor..."

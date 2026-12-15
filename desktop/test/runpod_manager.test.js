@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const https = require("https");
 const { EventEmitter } = require("events");
-const { ensurePodRunning, createPod, listPods, isGpuCapacityError } = require("../src/main/runpod_manager");
+const { ensurePodRunning, createPod, createPodWithRetry, listPods, isGpuCapacityError } = require("../src/main/runpod_manager");
 
 /**
  * https.request'i, gönderilen GraphQL sorgusuna göre yanıt veren sahte bir
@@ -122,6 +122,87 @@ test("ensurePodRunning: 'There are not enough free GPUs on the host machine to s
   assert.equal(podId, "yeni-bos-host-pod", "eski dolu host'taki pod'a bir daha asla resume denenmemeli, yeni boş host'ta pod açılmalı");
   assert.ok(!calls.includes("terminatePod"));
   assert.ok(calls.includes("createPod"));
+});
+
+test("createPodWithRetry: createPod kendisi de kapasite hatası alırsa tekrar denenir (canlı bulgu — 'bu makine podunuzu dağıtmak için gerekli kaynaklara sahip değil' hiç tekrar denenmeden kullanıcıya düz hata olarak gösteriliyordu)", async (t) => {
+  let callCount = 0;
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ query }) => {
+      if (query.includes("podFindAndDeployOnDemand")) {
+        callCount++;
+        if (callCount < 3) {
+          return { errors: [{ message: "There are not enough free GPUs on the host machine to start this pod." }] };
+        }
+        return { data: { podFindAndDeployOnDemand: { id: "sonunda-bos-host", desiredStatus: "RUNNING" } } };
+      }
+      throw new Error(`beklenmeyen sorgu: ${query}`);
+    })
+  );
+
+  const statuses = [];
+  const pod = await createPodWithRetry(
+    "fake-key",
+    { volumeId: "esp5gmxb9r", startCmd: "/workspace/mert-swarm/runpod/baslat.sh" },
+    (s) => statuses.push(s),
+    [1, 1, 1] // testte gerçek 15-60sn beklemek yerine milisaniyeler
+  );
+
+  assert.equal(callCount, 3, "ilk 2 deneme kapasite hatası almalı, 3.'de başarılı olmalı");
+  assert.equal(pod.id, "sonunda-bos-host");
+  assert.ok(statuses.some((s) => s.includes("tekrar denenecek")), "kullanıcıya tekrar deneneceği bildirilmeli");
+});
+
+test("createPodWithRetry: deneme hakkı tükenirse son hatayı fırlatır (sonsuza kadar denemez)", async (t) => {
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ query }) => {
+      if (query.includes("podFindAndDeployOnDemand")) {
+        return { errors: [{ message: "insufficient capacity for GPU type" }] };
+      }
+      throw new Error(`beklenmeyen sorgu: ${query}`);
+    })
+  );
+
+  await assert.rejects(
+    () =>
+      createPodWithRetry(
+        "fake-key",
+        { volumeId: "esp5gmxb9r", startCmd: "/workspace/mert-swarm/runpod/baslat.sh" },
+        () => {},
+        [1, 1] // 2 deneme hakkı tükenince (toplam 3 çağrı) pes etmeli
+      ),
+    /insufficient capacity/
+  );
+});
+
+test("createPodWithRetry: kapasite dışı bir hata (ör. geçersiz API key) hiç tekrar denenmeden hemen fırlatılır", async (t) => {
+  let callCount = 0;
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ query }) => {
+      if (query.includes("podFindAndDeployOnDemand")) {
+        callCount++;
+        return { errors: [{ message: "Invalid API key." }] };
+      }
+      throw new Error(`beklenmeyen sorgu: ${query}`);
+    })
+  );
+
+  await assert.rejects(
+    () =>
+      createPodWithRetry(
+        "fake-key",
+        { volumeId: "esp5gmxb9r", startCmd: "/workspace/mert-swarm/runpod/baslat.sh" },
+        () => {},
+        [1, 1, 1]
+      ),
+    /Invalid API key/
+  );
+  assert.equal(callCount, 1, "kapasite dışı hatada hiç tekrar denenmemeli");
 });
 
 test("isGpuCapacityError: RunPod'un farklı kapasite hata metinlerinin hepsini tanır", () => {

@@ -195,6 +195,34 @@ async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http,22/tcp
 }
 
 /**
+ * createPod'u GPU kapasite hatalarına karşı sınırlı sayıda, artan
+ * aralıklarla tekrar dener. Canlı testte ("Bu makine podunuzu dağıtmak
+ * için gerekli kaynaklara sahip değil") görüldü: `createPod` tek seferlik
+ * çağrılıyordu — ilk `startPod` kapasite hatası alıp bu fonksiyon devreye
+ * girdiğinde `createPod`'un KENDİSİ de aynı hatayı alırsa hiç tekrar
+ * denemeden kullanıcıya ham hata gösteriliyordu. Oysa RunPod'da kapasite
+ * dakikalar içinde boşalabiliyor (aynı gün içinde canlı olarak
+ * gözlemlendi) — bu yüzden "imkansız" değil, otonom bir yeniden deneme
+ * mimarisi yeterli (CTO anayasası madde 3).
+ */
+const CAPACITY_RETRY_DELAYS_MS = [15000, 30000, 60000, 60000, 60000];
+
+async function createPodWithRetry(apiKey, opts, onStatus, delaysMs = CAPACITY_RETRY_DELAYS_MS) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await createPod(apiKey, opts);
+    } catch (err) {
+      if (!isGpuCapacityError(err.message) || attempt >= delaysMs.length) {
+        throw err;
+      }
+      const waitSec = delaysMs[attempt] / 1000;
+      onStatus(`GPU kapasitesi dolu (deneme ${attempt + 1}/${delaysMs.length + 1}) — ${waitSec}sn sonra tekrar denenecek…`);
+      await new Promise((r) => setTimeout(r, delaysMs[attempt]));
+    }
+  }
+}
+
+/**
  * Ana mantık: exe açılınca çağrılır.
  * 1. Mevcut pod'u bul
  * 2. EXITED ise başlat
@@ -231,7 +259,7 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus, backendApi
         // otomatik olarak yeni pod'un id'siyle değiştirilir (eski, dolu
         // host'taki pod'a bir daha asla resume denenmez).
         onStatus("GPU yetersiz (host dolu) — eski pod kapalı ($0) bırakılıyor, aynı volume+bölgede boş host aranıyor…");
-        const newPod = await createPod(apiKey, { volumeId, startCmd, backendApiKey });
+        const newPod = await createPodWithRetry(apiKey, { volumeId, startCmd, backendApiKey }, onStatus);
         onStatus(`Yeni pod açıldı: ${newPod.id}`);
         return newPod.id;
       }
@@ -240,10 +268,10 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus, backendApi
   } else {
     // Hiç pod yok
     onStatus("Pod bulunamadı — yeni A40 açılıyor…");
-    const newPod = await createPod(apiKey, { volumeId, startCmd, backendApiKey });
+    const newPod = await createPodWithRetry(apiKey, { volumeId, startCmd, backendApiKey }, onStatus);
     onStatus(`Pod açıldı: ${newPod.id}`);
     return newPod.id;
   }
 }
 
-module.exports = { ensurePodRunning, stopPod, getPodStatus, listPods, createPod, isGpuCapacityError };
+module.exports = { ensurePodRunning, stopPod, getPodStatus, listPods, createPod, createPodWithRetry, isGpuCapacityError };
