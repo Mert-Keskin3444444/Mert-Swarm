@@ -179,9 +179,13 @@ stage "repo güncel (adım 1/6)"
 #    aralarında bağımlılık olmayan iki bağımsız işin gereksiz yere seri
 #    çalıştırılmasıydı. Burada başlatarak GPU yüklemesi artık pip/npm ile
 #    ÇAKIŞAN bir pencerede ilerliyor (model ağırlığı/sonucu DEĞİŞMEZ, sadece
-#    ne zaman başladığı). `uv` araç kontrolü (start_vllm_a40.sh içinde)
-#    hâlâ güvenli: tools_kurulum.sh (adım 0) bu noktada zaten tamamlanmış
-#    durumda, bu yüzden `uv` erişilebilirliği korunuyor.
+#    ne zaman başladığı). NOT (Y2 denetimi, tools_kurulum.sh arka plana
+#    alındıktan sonra — bkz. adım 0): `uv` artık bu noktada HENÜZ kurulu
+#    olmayabilir (tools_kurulum.sh hâlâ arka planda çalışıyor olabilir).
+#    Bu GÜVENLİDİR — start_vllm_a40.sh zaten `command -v uv` ile kontrol
+#    edip yoksa `python3 -m venv` + `ensurepip` yoluna sessizce düşüyor
+#    (sadece ilk kurulumda, bir kerelik, biraz daha yavaş olabilir; model
+#    zaten kuruluysa/venv varsa bu kontrol hiç çalışmaz). Çöküş riski yok.
 #    Çıktısı kalıcı bir log dosyasına yönlendirilir (önceden hiçbir yere
 #    redirect edilmiyordu, bu yüzden sessiz çökmelerde kök neden
 #    incelenemiyordu) ve bir supervisor döngüsü ile sarmalanır: süreç
