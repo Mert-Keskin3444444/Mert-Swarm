@@ -1,9 +1,10 @@
 """Ajan motoru unit testleri — mock LLM ile."""
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.agents.engine import AgentRunner, SwarmEngine
+from backend.agents.engine import AgentRunner, SwarmEngine, worktree_root_for
 from backend.agents.roles import AGENTS, AgentRole
 
 
@@ -40,7 +41,35 @@ async def test_swarm_status_snapshot():
         assert "waiting" in snapshot
         # Başlangıçta tüm ajanlar boşta
         assert len(snapshot["idle"]) == 12
+        # Her ajan girdisi sandbox/worktree durumunu içermeli (masaüstü istemci için)
+        h1_entry = next(e for e in snapshot["idle"] if e["role"] == "h1")
+        assert h1_entry["sandboxed"] is True
+        assert h1_entry["worktree_root"] == f"{os.environ.get('MERT_SWARM_WORKTREES_BASE', '/workspace/worktrees')}/h1"
+        coordinator_entry = next(e for e in snapshot["idle"] if e["role"] == "koordinator")
+        assert coordinator_entry["sandboxed"] is False
+        assert coordinator_entry["worktree_root"] is None
         await engine.close()
+
+
+def test_worktree_root_for_code_writers_only():
+    for role in (AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4):
+        root = worktree_root_for(role)
+        assert root is not None
+        assert root.endswith(f"/{AGENTS[role].worktree}")
+    for role in (AgentRole.COORDINATOR, AgentRole.GM, AgentRole.KK):
+        assert worktree_root_for(role) is None
+
+
+def test_worktree_root_respects_env_override(monkeypatch):
+    monkeypatch.setenv("MERT_SWARM_WORKTREES_BASE", "/custom/base")
+    import importlib
+
+    from backend.agents import engine as engine_module
+    importlib.reload(engine_module)
+    try:
+        assert engine_module.worktree_root_for(AgentRole.H3) == "/custom/base/h3"
+    finally:
+        importlib.reload(engine_module)
 
 
 @pytest.mark.asyncio

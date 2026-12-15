@@ -1,6 +1,7 @@
 """12-ajan paralel çalıştırma motoru."""
 import asyncio
 import json
+import os
 import time
 from collections.abc import AsyncIterator
 
@@ -10,6 +11,16 @@ from backend.agents.roles import AGENTS, AgentDef, AgentRole
 from backend.db.database import create_task, update_task
 
 MAX_HISTORY_MESSAGES = 40  # sistem promptu hariç, user+assistant çiftleri
+
+# Kod yazan ajanların (H1-H4) izole git worktree'lerinin bulunduğu kök dizin.
+# RunPod'da kalıcı volume altında, her ajan sadece kendi alt dizinine kilitlenir.
+WORKTREES_BASE = os.getenv("MERT_SWARM_WORKTREES_BASE", "/workspace/worktrees")
+
+
+def worktree_root_for(role: AgentRole) -> str | None:
+    """Ajanın sandbox kök dizini — kod yazmayan ajanlar için None."""
+    wt = AGENTS[role].worktree
+    return f"{WORKTREES_BASE}/{wt}" if wt else None
 
 
 class LLMClient:
@@ -141,6 +152,8 @@ class SwarmEngine:
                 "role": role.value,
                 "display_name": AGENTS[role].display_name,
                 "task": runner.current_task,
+                "sandboxed": AGENTS[role].can_write_code,
+                "worktree_root": worktree_root_for(role),
             }
             if runner.status == "working" or runner.status == "streaming":
                 working.append(entry)
