@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # =============================================================================
 # start_vllm_a40.sh — A40 48GB için vLLM sunucusu
-# Model: Qwen/Qwen2.5-Coder-32B-Instruct-AWQ (~20GB VRAM, varsayılan — değiştirilmedi)
-# İsteğe bağlı 2. model: DeepSeek-R1-Distill-Qwen-32B-AWQ
+# Varsayılan model: Qwen/Qwen2.5-Coder-32B-Instruct-AWQ (~20GB VRAM, değiştirilmedi)
 #
-# Model seçimi zaten LLM_MODEL env değişkeniyle yapılır (varsayılan değişmedi):
-#   LLM_MODEL="Qwen/Qwen3-32B-AWQ" bash start_vllm_a40.sh
+# Model/quantization/tool-call-parser/max-model-len artık env değişkenleriyle
+# dışarıdan parametrize edilir (backend/api/models.py → POST /api/models/switch
+# bu script'i farklı değerlerle çağırıp vLLM'i yeniden başlatabilsin diye,
+# bkz. FAZ 4 — Qwen3-Coder-30B-A3B birincil model geçişi). Varsayılanlar
+# birebir önceki sabit değerlerdir, hiçbir mevcut davranış değişmedi:
+#
+#   LLM_MODEL="Qwen/Qwen3-Coder-30B-A3B-Instruct-AWQ" \
+#   VLLM_TOOL_CALL_PARSER="qwen3_coder" \
+#     bash start_vllm_a40.sh
+#
 # backend/api/app.py da aynı LLM_MODEL'i okur — ikisi birlikte değiştirilmeli.
-# Qwen3-32B-AWQ, native tool-calling'i (hermes parser ile) Qwen2.5-Coder'dan
-# daha güvenilir desteklediği bilinen bir alternatiftir (bkz. Araştırmacı
-# bulgusu: Qwen2.5-Coder fine-tune çıktısı hermes'in beklediği <tool_call>
-# etiketiyle değil <tools> etiketiyle eşleşiyor — engine.py'deki fallback
-# content-parser + few-shot system prompt eki bunu telafi ediyor, PR aynı).
 # =============================================================================
 set -euo pipefail
 
@@ -27,11 +29,15 @@ export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
 MODEL_DIR="/workspace/llm/$(basename $MODEL)"
 PORT=8000
-MAX_SEQS=16
+MAX_SEQS="${VLLM_MAX_SEQS:-16}"
+QUANTIZATION="${VLLM_QUANTIZATION:-awq_marlin}"
+MAX_MODEL_LEN="${VLLM_MAX_MODEL_LEN:-32768}"
+TOOL_CALL_PARSER="${VLLM_TOOL_CALL_PARSER:-hermes}"
 
 echo "[vLLM] Model: $MODEL"
 echo "[vLLM] Port:  $PORT"
 echo "[vLLM] Max parallel sequences: $MAX_SEQS"
+echo "[vLLM] Quantization: $QUANTIZATION, max-model-len: $MAX_MODEL_LEN, tool-call-parser: $TOOL_CALL_PARSER"
 
 # Model indir (yoksa). Zaten diskteyse (config.json var) hiçbir HF ağ
 # çağrısı yapılmaz — HF_HUB_OFFLINE/TRANSFORMERS_OFFLINE bunu ayrıca
@@ -74,12 +80,12 @@ fi
 echo "[vLLM] Sunucu başlatılıyor..."
 exec python3 -m vllm.entrypoints.openai.api_server \
   --model           "$MODEL_DIR" \
-  --quantization    awq_marlin \
+  --quantization    "$QUANTIZATION" \
   --dtype           auto \
   --max-num-seqs    "$MAX_SEQS" \
-  --max-model-len   32768 \
+  --max-model-len   "$MAX_MODEL_LEN" \
   --enable-auto-tool-choice \
-  --tool-call-parser hermes \
+  --tool-call-parser "$TOOL_CALL_PARSER" \
   --enforce-eager \
   "${LOAD_FORMAT_ARGS[@]}" \
   --host            0.0.0.0 \
