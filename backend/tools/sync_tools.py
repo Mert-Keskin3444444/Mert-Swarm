@@ -1,0 +1,63 @@
+"""Yerel klasör köprüsü — masaüstü istemcinin ("📥 Projeyi PC'ye Kaydet")
+projeyi kullanıcının seçtiği yerel klasöre indirebilmesi için RunPod tarafı.
+
+Path-traversal koruması burada YENİDEN YAZILMAZ: backend/tools/sandbox.py'deki
+`_is_within` (resolve() + relative_to() deseni) aynen kullanılır. Electron
+tarafında (kullanıcının kendi PC'sine yazarken) aynı deseni JS'de ayrı bir
+dosyada (desktop/src/main/sync_guard.js) uygular — iki dil arasında kod
+paylaşılamayacağı için mantık birebir mirror'lanır, farklı yazılmaz.
+"""
+import base64
+from pathlib import Path
+
+from backend.tools.sandbox import ToolResult, _is_within
+
+# Senkronizasyona dahil edilmeyen ağır/geçici/üretilmiş dizinler.
+_EXCLUDED_DIR_NAMES = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv",
+    "dist", "release", ".pytest_cache", ".ruff_cache",
+}
+
+# İndirilen dosyalar için üst sınır (tek bir dosyanın base64 şişmesini de
+# hesaba katarak RunPod<->PC arası aşırı büyük transferleri engeller).
+MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _is_excluded(path: Path, root: Path) -> bool:
+    rel_parts = path.relative_to(root).parts
+    return bool(_EXCLUDED_DIR_NAMES & set(rel_parts))
+
+
+async def list_project_files(worktree_root: str) -> ToolResult:
+    """Proje kökündeki tüm dosyaların (hariç tutulanlar dışında) göreli yollarını listeler."""
+    root = Path(worktree_root).resolve()
+    if not root.exists():
+        return ToolResult(False, f"Proje kökü bulunamadı: {worktree_root}", 1)
+    files = sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if p.is_file() and not _is_excluded(p, root)
+    )
+    return ToolResult(True, "\n".join(files))
+
+
+async def read_project_file_b64(path: str, worktree_root: str) -> ToolResult:
+    """Tek bir dosyayı base64 olarak okur (ikili dosyalar dahil güvenli).
+
+    Path güvenliği `backend.tools.sandbox._is_within` ile sağlanır — ayrı bir
+    path-traversal kontrolü yazılmaz.
+    """
+    root = Path(worktree_root).resolve()
+    target = (root / path).resolve()
+    if not _is_within(target, root):
+        return ToolResult(False, "Erişim reddedildi: proje kökü dışı yol.", 403)
+    if not target.is_file():
+        return ToolResult(False, f"Dosya bulunamadı: {path}", 404)
+    size = target.stat().st_size
+    if size > MAX_FILE_BYTES:
+        return ToolResult(False, f"Dosya çok büyük ({size} bayt > {MAX_FILE_BYTES}): {path}", 413)
+    try:
+        content_b64 = base64.b64encode(target.read_bytes()).decode("ascii")
+        return ToolResult(True, content_b64)
+    except OSError as e:
+        return ToolResult(False, str(e), 1)

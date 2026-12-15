@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from backend.agents.engine import SwarmEngine
 from backend.agents.roles import AgentRole
 from backend.api.desktop_update import router as desktop_update_router
+from backend.api.project_sync import router as project_sync_router
 from backend.auto_sleep import idle_watcher, touch
 from backend.db.database import init_db
 from backend.tools import swarm_tools
@@ -81,6 +82,8 @@ app.add_middleware(
 # MertSwarm.exe'nin electron-updater'ı için private-repo release proxy'si —
 # bkz. backend/api/desktop_update.py.
 app.include_router(desktop_update_router)
+# Yerel klasör köprüsü ("📥 Projeyi PC'ye Kaydet") — bkz. backend/api/project_sync.py.
+app.include_router(project_sync_router)
 
 # React UI statik dosyaları — /workspace/mert-swarm/frontend/dist
 if UI_DIST.exists():
