@@ -79,6 +79,64 @@ else
   git -C "$WORKSPACE" pull --rebase --autostash
 fi
 
+# 4. vLLM başlat (arka planda) — BİLEREK burada, backend pip install/npm
+#    build'den (aşağıdaki 1b/2/3) ÖNCE tetikleniyor: vLLM kendi kalıcı
+#    venv'inde (/workspace/vllm_venv) çalışır, backend'in .venv'i veya
+#    frontend/dist'i ile hiçbir kod/bağımlılık ilişkisi yoktur — sadece
+#    $WORKSPACE'in klonlanmış olmasına (yukarıdaki adım 1) ihtiyaç duyar.
+#    Önceki sıralamada vLLM'in GPU'ya model yüklemesi backend pip install +
+#    frontend npm build bitene KADAR (dakikalarca) hiç başlamıyordu — bu,
+#    aralarında bağımlılık olmayan iki bağımsız işin gereksiz yere seri
+#    çalıştırılmasıydı. Burada başlatarak GPU yüklemesi artık pip/npm ile
+#    ÇAKIŞAN bir pencerede ilerliyor (model ağırlığı/sonucu DEĞİŞMEZ, sadece
+#    ne zaman başladığı). `uv` araç kontrolü (start_vllm_a40.sh içinde)
+#    hâlâ güvenli: tools_kurulum.sh (adım 0) bu noktada zaten tamamlanmış
+#    durumda, bu yüzden `uv` erişilebilirliği korunuyor.
+#    Çıktısı kalıcı bir log dosyasına yönlendirilir (önceden hiçbir yere
+#    redirect edilmiyordu, bu yüzden sessiz çökmelerde kök neden
+#    incelenemiyordu) ve bir supervisor döngüsü ile sarmalanır: süreç
+#    crash ederse üstel backoff ile VLLM_MAX_RESTARTS'a kadar otomatik
+#    yeniden başlatılır. VLLM_PID burada supervisor döngüsünün PID'idir,
+#    gerçek vLLM sunucu süreci değil — durdur.sh bu yüzden supervisor'ı
+#    durdurmanın yanında gerçek süreci de `pkill -f` ile ayrıca temizler
+#    (bkz. durdur.sh).
+echo "[4/6] vLLM başlatılıyor ($LLM_MODEL)..."
+RUNTIME_DIR="$WORKSPACE/.swarm_runtime"
+mkdir -p "$RUNTIME_DIR"
+VLLM_LOG="$RUNTIME_DIR/vllm.log"
+VLLM_MAX_RESTARTS="${VLLM_MAX_RESTARTS:-5}"
+
+vllm_supervisor() {
+  local attempt=0
+  local backoff=5
+  while [ "$attempt" -lt "$VLLM_MAX_RESTARTS" ]; do
+    attempt=$((attempt + 1))
+    echo "=== [vLLM supervisor] deneme $attempt/$VLLM_MAX_RESTARTS — $(date -Is) ===" >>"$VLLM_LOG"
+    bash "$WORKSPACE/runpod/start_vllm_a40.sh" >>"$VLLM_LOG" 2>&1
+    exit_code=$?
+    echo "=== [vLLM supervisor] süreç sonlandı (exit=$exit_code) — $(date -Is) ===" >>"$VLLM_LOG"
+    if [ "$attempt" -ge "$VLLM_MAX_RESTARTS" ]; then
+      echo "=== [vLLM supervisor] $VLLM_MAX_RESTARTS deneme tükendi, vazgeçiliyor ===" >>"$VLLM_LOG"
+      break
+    fi
+    echo "=== [vLLM supervisor] ${backoff}s sonra yeniden denenecek ===" >>"$VLLM_LOG"
+    sleep "$backoff"
+    backoff=$((backoff * 2))
+    if [ "$backoff" -gt 120 ]; then backoff=120; fi
+  done
+}
+vllm_supervisor &
+VLLM_PID=$!
+echo "    vLLM supervisor PID: $VLLM_PID (log: $VLLM_LOG)"
+
+# ARTIK BURADA BEKLENMİYOR: FastAPI vLLM'in GPU'ya yüklenmesini bloklamadan
+# paralel başlar (aşağıda adım 5, backend pip install/npm build'den sonra).
+# Hazır olma durumu backend/api/app.py içindeki arka plan "vllm_ready"
+# yoklayıcısı tarafından takip edilir ve GET /health → {"vllm_ready":
+# true/false} olarak anında yansır; MertSwarm.exe açılış ekranı bu alanı
+# okuyup kullanıcıya bekleme göstergesi sunabilir.
+echo "    vLLM arka planda yükleniyor (log: $VLLM_LOG) — backend pip/npm adımlarıyla paralel, beklemeden devam ediliyor."
+
 # 1b. Akıllı build atlaması: requirements.txt + frontend/package-lock.json +
 #     frontend/src içeriğinin hash'i değişmediyse (ve .venv/dist zaten
 #     varsa) pip install / npm ci / npm build tamamen atlanır — her pod
@@ -137,48 +195,8 @@ fi
 # Build başarılıysa yeni hash'i kalıcı yaz (bir sonraki açılış bunu atlasın).
 echo "$NEW_BUILD_HASH" > "$BUILD_HASH_FILE"
 
-# 4. vLLM başlat (arka planda) — çıktısı kalıcı bir log dosyasına yönlendirilir
-#    (önceden hiçbir yere redirect edilmiyordu, bu yüzden sessiz çökmelerde
-#    kök neden incelenemiyordu) ve bir supervisor döngüsü ile sarmalanır:
-#    süreç crash ederse üstel backoff ile VLLM_MAX_RESTARTS'a kadar otomatik
-#    yeniden başlatılır. VLLM_PID burada supervisor döngüsünün PID'idir, gerçek
-#    vLLM sunucu süreci değil — durdur.sh bu yüzden supervisor'ı durdurmanın
-#    yanında gerçek süreci de `pkill -f` ile ayrıca temizler (bkz. durdur.sh).
-echo "[4/6] vLLM başlatılıyor ($LLM_MODEL)..."
-RUNTIME_DIR="$WORKSPACE/.swarm_runtime"
-mkdir -p "$RUNTIME_DIR"
-VLLM_LOG="$RUNTIME_DIR/vllm.log"
-VLLM_MAX_RESTARTS="${VLLM_MAX_RESTARTS:-5}"
-
-vllm_supervisor() {
-  local attempt=0
-  local backoff=5
-  while [ "$attempt" -lt "$VLLM_MAX_RESTARTS" ]; do
-    attempt=$((attempt + 1))
-    echo "=== [vLLM supervisor] deneme $attempt/$VLLM_MAX_RESTARTS — $(date -Is) ===" >>"$VLLM_LOG"
-    bash "$WORKSPACE/runpod/start_vllm_a40.sh" >>"$VLLM_LOG" 2>&1
-    exit_code=$?
-    echo "=== [vLLM supervisor] süreç sonlandı (exit=$exit_code) — $(date -Is) ===" >>"$VLLM_LOG"
-    if [ "$attempt" -ge "$VLLM_MAX_RESTARTS" ]; then
-      echo "=== [vLLM supervisor] $VLLM_MAX_RESTARTS deneme tükendi, vazgeçiliyor ===" >>"$VLLM_LOG"
-      break
-    fi
-    echo "=== [vLLM supervisor] ${backoff}s sonra yeniden denenecek ===" >>"$VLLM_LOG"
-    sleep "$backoff"
-    backoff=$((backoff * 2))
-    if [ "$backoff" -gt 120 ]; then backoff=120; fi
-  done
-}
-vllm_supervisor &
-VLLM_PID=$!
-echo "    vLLM supervisor PID: $VLLM_PID (log: $VLLM_LOG)"
-
-# ARTIK BURADA BEKLENMİYOR: FastAPI vLLM'in GPU'ya yüklenmesini bloklamadan
-# paralel başlar (aşağıda adım 5). Hazır olma durumu backend/api/app.py
-# içindeki arka plan "vllm_ready" yoklayıcısı tarafından takip edilir ve
-# GET /health → {"vllm_ready": true/false} olarak anında yansır; MertSwarm.exe
-# açılış ekranı bu alanı okuyup kullanıcıya bekleme göstergesi sunabilir.
-echo "    vLLM arka planda yükleniyor (log: $VLLM_LOG) — backend bunu beklemeden başlatılıyor."
+# (vLLM supervisor zaten yukarıda, adım 1'in hemen ardından başlatıldı —
+#  bkz. yukarıdaki "4. vLLM başlat" bloğu. Burada tekrar başlatılmaz.)
 
 # 4b. API anahtarı — /api/* + /ws artık anahtarsız erişimi reddediyor
 #     (güvenlik açığı kapatıldı). Zaten set edilmişse veya .env'de kayıtlıysa
