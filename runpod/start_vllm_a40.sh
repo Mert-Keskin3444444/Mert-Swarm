@@ -53,10 +53,27 @@ echo "[vLLM] Max parallel sequences: $MAX_SEQS"
 echo "[vLLM] Quantization: $QUANTIZATION, max-model-len: $MAX_MODEL_LEN, tool-call-parser: $TOOL_CALL_PARSER"
 echo "[vLLM] venv: $VENV_DIR"
 
-if [ ! -x "$PYTHON_BIN" ]; then
-  echo "[vLLM] Kalıcı venv bulunamadı, oluşturuluyor → $VENV_DIR"
+# Venv'in gerçekten KULLANILABİLİR olup olmadığını sadece python ikilisinin
+# varlığına bakarak değil, vllm'in içeri aktarılabilir olup olmadığına
+# bakarak karar veriyoruz. Önceki sürüm sadece $PYTHON_BIN'in var olup
+# olmadığına bakıyordu — `uv venv` pip'i varsayılan olarak venv'e KURMUYOR
+# (uv'nin "seedsiz" venv davranışı), bu yüzden ilk kurulumda `$PIP_BIN
+# install vllm` adımı "pip: not found" ile anında başarısız oluyordu, ama
+# python ikilisi zaten oluşturulmuş olduğundan sonraki HER pod açılışı
+# venv'i "hazır" sanıp kurulumu atlıyor ve vLLM asla başlamıyordu (canlı
+# A40 testinde yakalanan gerçek kesinti — bkz. v1.1.4 acil düzeltmesi).
+VENV_READY=0
+if [ -x "$PYTHON_BIN" ] && "$PYTHON_BIN" -c "import vllm" 2>/dev/null; then
+  VENV_READY=1
+fi
+
+if [ "$VENV_READY" = "0" ]; then
+  echo "[vLLM] Kalıcı venv bulunamadı/eksik (vllm içeri aktarılamıyor), (yeniden) oluşturuluyor → $VENV_DIR"
+  rm -rf "$VENV_DIR"
   if command -v uv >/dev/null 2>&1; then
-    uv venv "$VENV_DIR" --python 3.11
+    # --seed: pip/setuptools/wheel'i de venv'e kurar (uv'nin varsayılanı
+    # bunları kurmaz, kök nedenin kaynağı buydu).
+    uv venv "$VENV_DIR" --python 3.11 --seed
   else
     python3 -m venv "$VENV_DIR"
   fi
@@ -64,7 +81,7 @@ if [ ! -x "$PYTHON_BIN" ]; then
   echo "[vLLM] vllm + huggingface_hub + fastsafetensors kuruluyor (ilk açılış, ~4GB)..."
   "$PIP_BIN" install -q vllm huggingface_hub fastsafetensors
 else
-  echo "[vLLM] Kalıcı venv zaten mevcut, kurulum atlanıyor."
+  echo "[vLLM] Kalıcı venv zaten mevcut ve vllm kurulu, kurulum atlanıyor."
 fi
 
 # Model indir (yoksa). Zaten diskteyse (config.json var) hiçbir HF ağ
