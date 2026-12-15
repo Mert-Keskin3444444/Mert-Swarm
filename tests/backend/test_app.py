@@ -149,6 +149,96 @@ def test_websocket_sends_error_event_on_dispatch_timeout(monkeypatch):
     assert "zaman aşımına" in error_event["message"]
 
 
+# ── /api/reset — masaüstü "yeni sohbet/konu" eylemi ─────────────────────────
+
+def test_api_reset_without_role_resets_all_agents(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        mock_engine = MagicMock()
+        mock_engine.reset_all_agents = AsyncMock()
+        mock_engine.get_status_snapshot.return_value = {}
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+        resp = client.post("/api/reset", json={}, headers={"x-api-key": "gizli-anahtar"})
+    assert resp.status_code == 200
+    assert resp.json() == {"reset": "all"}
+    mock_engine.reset_all_agents.assert_awaited_once()
+
+
+def test_api_reset_with_role_resets_only_that_agent(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        mock_engine = MagicMock()
+        mock_engine.reset_agent = AsyncMock()
+        mock_engine.get_status_snapshot.return_value = {}
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+        resp = client.post("/api/reset", json={"role": "h1"}, headers={"x-api-key": "gizli-anahtar"})
+    assert resp.status_code == 200
+    assert resp.json() == {"reset": "h1"}
+    mock_engine.reset_agent.assert_awaited_once_with(app_module.AgentRole.H1)
+
+
+def test_api_reset_rejects_unknown_role(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        resp = client.post(
+            "/api/reset", json={"role": "bilinmeyen_rol"}, headers={"x-api-key": "gizli-anahtar"}
+        )
+    assert resp.status_code == 400
+
+
+def test_api_reset_fails_closed_without_key(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        resp = client.post("/api/reset", json={})
+    assert resp.status_code == 503
+
+
+def test_websocket_reset_message_resets_all_agents(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        mock_engine = MagicMock()
+        mock_engine.reset_all_agents = AsyncMock()
+        mock_engine.get_status_snapshot.return_value = {}
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+
+        ws.receive_json()  # ilk status_update
+        ws.send_json({"type": "reset"})
+        reset_done = ws.receive_json()
+    assert reset_done == {"type": "reset_done", "reset": "all"}
+    mock_engine.reset_all_agents.assert_awaited_once()
+
+
+def test_websocket_reset_message_with_role_resets_only_that_agent(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        mock_engine = MagicMock()
+        mock_engine.reset_agent = AsyncMock()
+        mock_engine.get_status_snapshot.return_value = {}
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+
+        ws.receive_json()  # ilk status_update
+        ws.send_json({"type": "reset", "role": "h2"})
+        reset_done = ws.receive_json()
+    assert reset_done == {"type": "reset_done", "reset": "h2"}
+    mock_engine.reset_agent.assert_awaited_once_with(app_module.AgentRole.H2)
+
+
+def test_websocket_reset_message_rejects_unknown_role(monkeypatch):
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        ws.receive_json()  # ilk status_update
+        ws.send_json({"type": "reset", "role": "bilinmeyen_rol"})
+        error_event = ws.receive_json()
+    assert error_event["type"] == "error"
+
+
 def test_desktop_update_route_is_intentionally_unauthenticated(monkeypatch):
     """Bilinçli açık uç: /api/desktop/latest, _check_api_key'den geçmez —
     kendi GITHUB_RELEASE_TOKEN kontrolünü kendi yapar (403/503 farklı sebepten)."""
