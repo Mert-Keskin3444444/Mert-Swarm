@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const https = require("https");
 const { EventEmitter } = require("events");
-const { ensurePodRunning, createPod, listPods } = require("../src/main/runpod_manager");
+const { ensurePodRunning, createPod, listPods, isGpuCapacityError } = require("../src/main/runpod_manager");
 
 /**
  * https.request'i, gönderilen GraphQL sorgusuna göre yanıt veren sahte bir
@@ -82,6 +82,54 @@ test("ensurePodRunning: GPU yetersiz hatasında eski EXITED pod SİLİNMEZ (CLAU
     statuses.some((s) => s.includes("kapalı")),
     "durum mesajı eski podun kapalı bırakıldığını açıkça belirtmeli"
   );
+});
+
+test("ensurePodRunning: 'There are not enough free GPUs on the host machine to start this pod.' (canlı A40 bulgusu — eski 'insufficient'/'capacity' metniyle eşleşmiyordu) de aynı volume+bölgede yeni pod açtırır", async (t) => {
+  const calls = [];
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ query, variables }) => {
+      if (query.includes("myself")) {
+        calls.push("listPods");
+        return {
+          data: {
+            myself: {
+              pods: [{ id: "dolu-host-pod", name: "mert-swarm", desiredStatus: "EXITED" }],
+            },
+          },
+        };
+      }
+      if (query.includes("podResume")) {
+        calls.push("startPod");
+        return { errors: [{ message: "There are not enough free GPUs on the host machine to start this pod." }] };
+      }
+      if (query.includes("podFindAndDeployOnDemand")) {
+        calls.push("createPod");
+        // Aynı volume (esp5gmxb9r) ve aynı bölgeyle (CA-MTL-1) çağrıldığını doğrula.
+        assert.equal(variables.input.networkVolumeId, "esp5gmxb9r");
+        assert.equal(variables.input.dataCenterId, "CA-MTL-1");
+        return {
+          data: { podFindAndDeployOnDemand: { id: "yeni-bos-host-pod", desiredStatus: "RUNNING" } },
+        };
+      }
+      throw new Error(`beklenmeyen sorgu: ${query}`);
+    })
+  );
+
+  const podId = await ensurePodRunning("fake-key", "esp5gmxb9r", "bash baslat.sh", () => {});
+
+  assert.equal(podId, "yeni-bos-host-pod", "eski dolu host'taki pod'a bir daha asla resume denenmemeli, yeni boş host'ta pod açılmalı");
+  assert.ok(!calls.includes("terminatePod"));
+  assert.ok(calls.includes("createPod"));
+});
+
+test("isGpuCapacityError: RunPod'un farklı kapasite hata metinlerinin hepsini tanır", () => {
+  assert.ok(isGpuCapacityError("There are not enough free GPUs on the host machine to start this pod."));
+  assert.ok(isGpuCapacityError("insufficient capacity for GPU type"));
+  assert.ok(isGpuCapacityError("No longer any instances available with this pod's specifications."));
+  assert.ok(!isGpuCapacityError("Invalid API key."));
+  assert.ok(!isGpuCapacityError(undefined));
 });
 
 test("createPod: PodFindAndDeployOnDemandInput RunPod'un kabul ettiği alanları gönderir (canlı A40 testi bug raporu)", async (t) => {

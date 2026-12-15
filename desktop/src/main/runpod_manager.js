@@ -90,6 +90,24 @@ async function getPodStatus(apiKey, podId) {
   return data.pod;
 }
 
+/**
+ * Belirli bir hata mesajı "GPU/host kapasitesi yetersiz" anlamına mı
+ * geliyor? Canlı testte RunPod bu durumu birden fazla farklı metinle
+ * bildirdi — "insufficient"/"capacity" (eski bulgu) ve ayrıca
+ * "There are not enough free GPUs on the host machine to start this
+ * pod." (yeni bulgu, eski metinle eşleşmiyordu — podResume bu mesajı
+ * verince eski kod throw err ile direkt çöküyor, eski podId'yi asla
+ * düşürmeyip sonsuza kadar aynı dolu host'u resume etmeye çalışıyordu).
+ */
+function isGpuCapacityError(message) {
+  const m = (message || "").toLowerCase();
+  return m.includes("insufficient")
+    || m.includes("capacity")
+    || m.includes("not enough")
+    || m.includes("no longer any instances available")
+    || m.includes("host machine");
+}
+
 /** Pod'u başlat (EXITED → RUNNING) */
 async function startPod(apiKey, podId) {
   const data = await gqlRequest(apiKey, `
@@ -201,13 +219,18 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus, backendApi
       await startPod(apiKey, existing.id);
       return existing.id;
     } catch (err) {
-      if (err.message.includes("insufficient") || err.message.includes("capacity")) {
+      if (isGpuCapacityError(err.message)) {
         // CLAUDE.md #2.4 (RunPod Maliyet Anayasası): "EXITED pod 'GPU yok'
         // hatası alınırsa eski EXITED podu SİLMEYE ÇALIŞMA — kapalı ($0)
         // bırak, aynı volume ile yeni A40 aç." Eski kod burada terminatePod()
         // çağırıyordu — bu kurala doğrudan aykırıydı. Eski pod EXITED ($0)
-        // olarak bırakılır, sadece aynı kalıcı volume ile yeni bir pod açılır.
-        onStatus("GPU yetersiz — eski pod kapalı ($0) bırakılıyor, aynı volume ile yenisi açılıyor…");
+        // olarak bırakılır, AYNI kalıcı volume (esp5gmxb9r) ve AYNI bölge
+        // (CA-MTL-1) ile — asla yeni bir bölgede/volume'de değil — sadece
+        // boş bir A40'ı olan yeni bir host'ta yeni bir pod açılır. Eski
+        // podId burada hiç dönülmediği için main.js tarafında cfg.podId
+        // otomatik olarak yeni pod'un id'siyle değiştirilir (eski, dolu
+        // host'taki pod'a bir daha asla resume denenmez).
+        onStatus("GPU yetersiz (host dolu) — eski pod kapalı ($0) bırakılıyor, aynı volume+bölgede boş host aranıyor…");
         const newPod = await createPod(apiKey, { volumeId, startCmd, backendApiKey });
         onStatus(`Yeni pod açıldı: ${newPod.id}`);
         return newPod.id;
@@ -223,4 +246,4 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus, backendApi
   }
 }
 
-module.exports = { ensurePodRunning, stopPod, getPodStatus, listPods, createPod };
+module.exports = { ensurePodRunning, stopPod, getPodStatus, listPods, createPod, isGpuCapacityError };
