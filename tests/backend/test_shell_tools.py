@@ -8,6 +8,7 @@ from backend.tools.shell_tools import (
     BuildSlot,
     find_free_port,
     read_service_logs,
+    register_tools,
     run_command,
     service_status,
     start_service,
@@ -18,6 +19,15 @@ from backend.tools.shell_tools import (
 @pytest.fixture
 def worktree(tmp_path: Path) -> str:
     return str(tmp_path)
+
+
+@pytest.fixture
+def clean_registry():
+    from backend.tools import registry
+
+    registry.unregister_all()
+    yield registry
+    registry.unregister_all()
 
 
 @pytest.mark.asyncio
@@ -153,3 +163,50 @@ def test_find_free_port_is_bindable():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", port))
+
+
+def test_register_tools_populates_registry(clean_registry):
+    register_tools()
+    assert set(clean_registry.TOOL_REGISTRY) == {
+        "run_command", "start_service", "stop_service", "read_service_logs", "service_status",
+    }
+
+
+def test_register_tools_restricts_mutating_ops_to_coder_roles(clean_registry):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    run_command_spec = clean_registry.TOOL_REGISTRY["run_command"]
+    assert AgentRole.H4 in run_command_spec.allowed_roles
+    assert AgentRole.KK not in run_command_spec.allowed_roles
+    assert AgentRole.RESEARCHER not in run_command_spec.allowed_roles
+
+    # Denetim rolleri sadece salt-okunur log/status görebilir.
+    logs_spec = clean_registry.TOOL_REGISTRY["read_service_logs"]
+    assert AgentRole.KK in logs_spec.allowed_roles
+    assert AgentRole.KK not in clean_registry.TOOL_REGISTRY["start_service"].allowed_roles
+
+
+@pytest.mark.asyncio
+async def test_dispatch_run_command_injects_worktree_root(clean_registry, worktree):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    result = await clean_registry.dispatch_tool_call(
+        AgentRole.H4, "run_command", {"cmd": ["python3", "-c", "print('ok')"], "cwd": worktree},
+        worktree_root=worktree,
+    )
+    assert result.ok
+    assert "ok" in result.output
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_unauthorized_role(clean_registry, worktree):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    result = await clean_registry.dispatch_tool_call(
+        AgentRole.KK, "run_command", {"cmd": ["echo", "hi"], "cwd": worktree}, worktree_root=worktree
+    )
+    assert not result.ok
+    assert "Yetki reddedildi" in result.output

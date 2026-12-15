@@ -296,3 +296,131 @@ class BuildSlot:
             fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
             self._fh.close()
             self._fh = None
+
+
+def register_tools() -> None:
+    """shell_tools fonksiyonlarını merkezi registry'ye kaydeder.
+
+    `worktree_root` hiçbir şemada model parametresi olarak YER ALMAZ:
+    `requires_worktree=True` ile `dispatch_tool_call` tarafından sunucu
+    tarafında enjekte edilir (katman 1+2 savunma — model kendi worktree'si
+    dışına asla bir kök seçemez).
+
+    `run_command` / `start_service` / `stop_service` rastgele komut çalıştırıp
+    süreç başlatabildiği için sadece kod yazan kodcu rollerine (H1-H4) açılır.
+    KK ve Hata Ayıklayıcı gibi denetim rolleri shell_tools modülüne salt-okunur
+    erişimle sınırlı kalır: sadece `read_service_logs` / `service_status`
+    görebilirler (Yönetici 2 notu — ince taneli kısıt burada, ToolSpec
+    kaydında uygulanır).
+    """
+    from backend.agents.roles import AGENTS, AgentRole
+    from backend.tools.registry import ToolSpec, register
+
+    module_roles = frozenset(
+        role for role, defn in AGENTS.items() if "shell_tools" in defn.allowed_tool_roles
+    )
+    write_roles = frozenset({AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4}) & module_roles
+
+    register(ToolSpec(
+        name="run_command",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": "Kendi worktree'nde bir kabuk komutu çalıştırır (zaman aşımlı, stdout+stderr birleşik).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "cmd": {"type": "array", "items": {"type": "string"}},
+                        "cwd": {"type": "string", "description": "Worktree içinde çalışma dizini."},
+                        "timeout": {"type": "integer", "default": 120},
+                        "env": {"type": "object", "description": "Ek ortam değişkenleri."},
+                    },
+                    "required": ["cmd", "cwd"],
+                },
+            },
+        },
+        handler=run_command,
+        allowed_roles=write_roles,
+    ))
+    register(ToolSpec(
+        name="start_service",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "start_service",
+                "description": "Kendi yazdığın bir sunucuyu/servisi arka planda başlatır (setsid), opsiyonel port yoklamasıyla.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "cmd": {"type": "array", "items": {"type": "string"}},
+                        "cwd": {"type": "string"},
+                        "env": {"type": "object"},
+                        "port": {"type": "integer"},
+                        "startup_timeout": {"type": "integer", "default": 30},
+                    },
+                    "required": ["name", "cmd", "cwd"],
+                },
+            },
+        },
+        handler=start_service,
+        allowed_roles=write_roles,
+    ))
+    register(ToolSpec(
+        name="stop_service",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "stop_service",
+                "description": "İsimle başlatılmış bir servisi SIGTERM/SIGKILL ile durdurur.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "timeout": {"type": "integer", "default": 10},
+                    },
+                    "required": ["name"],
+                },
+            },
+        },
+        handler=stop_service,
+        allowed_roles=write_roles,
+    ))
+    register(ToolSpec(
+        name="read_service_logs",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "read_service_logs",
+                "description": "Bir servisin log dosyasından son N satırı okur.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "lines": {"type": "integer", "default": 200},
+                    },
+                    "required": ["name"],
+                },
+            },
+        },
+        handler=read_service_logs,
+        allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="service_status",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "service_status",
+                "description": "Bir servisin çalışıp çalışmadığını (pid/port/komut) kontrol eder.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"],
+                },
+            },
+        },
+        handler=service_status,
+        allowed_roles=module_roles,
+    ))
