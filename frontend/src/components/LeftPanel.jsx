@@ -1,5 +1,5 @@
-import React from "react";
-import { MessageSquarePlus, FolderGit2, Pin, Zap, Settings } from "lucide-react";
+import React, { useState } from "react";
+import { MessageSquarePlus, FolderGit2, Pin, Zap, Settings, Download, FolderOpen } from "lucide-react";
 
 const NAV = [
   { icon: MessageSquarePlus, label: "Yeni Konu",    id: "new" },
@@ -10,6 +10,39 @@ const NAV = [
 ];
 
 export default function LeftPanel({ onNav, activeId }) {
+  const [syncStatus, setSyncStatus] = useState(null); // { kind: "info"|"ok"|"error", text }
+  const [syncing, setSyncing] = useState(false);
+
+  async function handleSaveToPc() {
+    if (!window.swarm?.saveProjectToFolder) return;
+    setSyncing(true);
+    setSyncStatus({ kind: "info", text: "Klasör seçiliyor…" });
+    try {
+      const picked = await window.swarm.selectTargetFolder();
+      if (!picked.ok) {
+        setSyncStatus(picked.canceled ? null : { kind: "error", text: picked.error || "Klasör seçilemedi." });
+        return;
+      }
+      setSyncStatus({ kind: "info", text: "Proje kaydediliyor…" });
+      const result = await window.swarm.saveProjectToFolder(picked.folder);
+      if (result.ok) {
+        setSyncStatus({ kind: "ok", text: `✓ ${result.saved} dosya kaydedildi${result.skipped ? ` (${result.skipped} atlandı)` : ""}.` });
+      } else {
+        setSyncStatus({ kind: "error", text: result.error || "Kaydetme başarısız." });
+      }
+    } catch (e) {
+      setSyncStatus({ kind: "error", text: e?.message || String(e) });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleOpenFolder() {
+    if (!window.swarm?.openTargetFolder) return;
+    const result = await window.swarm.openTargetFolder();
+    if (!result.ok) setSyncStatus({ kind: "error", text: result.error || "Klasör açılamadı." });
+  }
+
   return (
     <aside style={{ width:220, minWidth:220, background:"var(--bg-panel)",
       borderRight:"1px solid var(--border)", display:"flex", flexDirection:"column",
@@ -32,8 +65,34 @@ export default function LeftPanel({ onNav, activeId }) {
           </button>
         ))}
       </nav>
+      <div style={{ display:"flex", flexDirection:"column", gap:4, marginTop:"auto" }}>
+        <button onClick={handleSaveToPc} disabled={syncing} title="Projeyi yerel bir klasöre indir" style={{
+          display:"flex", alignItems:"center", gap:8, padding:"8px 10px",
+          borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
+          background:"transparent", color:"var(--text-muted)",
+          cursor: syncing ? "default" : "pointer", fontSize:13, textAlign:"left", width:"100%",
+          opacity: syncing ? 0.6 : 1,
+        }}>
+          <Download size={16} /><span style={{ flex:1 }}>📥 Projeyi PC'ye Kaydet</span>
+        </button>
+        <button onClick={handleOpenFolder} title="Son kaydedilen yerel klasörü aç" style={{
+          display:"flex", alignItems:"center", gap:8, padding:"8px 10px",
+          borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
+          background:"transparent", color:"var(--text-muted)",
+          cursor:"pointer", fontSize:13, textAlign:"left", width:"100%",
+        }}>
+          <FolderOpen size={16} /><span style={{ flex:1 }}>📂 Klasörü Aç</span>
+        </button>
+        {syncStatus && (
+          <div style={{ fontSize:11, padding:"2px 2px",
+            color: syncStatus.kind === "error" ? "var(--red, #e5484d)"
+                 : syncStatus.kind === "ok" ? "var(--green)" : "var(--text-dim)" }}>
+            {syncStatus.text}
+          </div>
+        )}
+      </div>
       <div style={{ background:"var(--bg-deep)", border:"1px solid var(--border)",
-        borderRadius:"var(--radius-sm)", padding:"8px 10px", marginTop:"auto",
+        borderRadius:"var(--radius-sm)", padding:"8px 10px",
         display:"flex", flexDirection:"column", gap:4 }}>
         <div style={{ display:"flex", justifyContent:"space-between" }}>
           <span style={{ fontSize:12, color:"var(--text-muted)", fontWeight:600 }}>RunPod A40</span>

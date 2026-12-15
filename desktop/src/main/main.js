@@ -4,13 +4,14 @@
  * Açılış  → Pod'u başlat → /health 200 olana kadar bekle → Ana UI aç
  * Kapanış → podStop gönder (çift güvenlik: backend'de 30dk idle timer da var)
  */
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
 const path   = require("path");
 const fs     = require("fs");
 const https  = require("https");
 const http   = require("http");
 const { autoUpdater } = require("electron-updater");
 const { ensurePodRunning, stopPod } = require("./runpod_manager");
+const { resolveSafe } = require("./sync_guard");
 
 // ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
 // Kullanıcı hiçbir şey yapmaz: açılışta ve her 10 dk'da bir kontrol edilir,
@@ -92,6 +93,30 @@ async function waitForHealth(url) {
     await new Promise(r => setTimeout(r, 4000));
   }
   return false;
+}
+
+// ── Yardımcı: HTTP GET + JSON parse (yerel klasör köprüsü için) ─────────
+function httpGetJson(url, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    try {
+      const mod = url.startsWith("https") ? https : http;
+      const req = mod.get(url, { timeout: timeoutMs }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode}: ${url}`));
+          return;
+        }
+        let data = "";
+        res.on("data", (chunk) => { data += chunk; });
+        res.on("end", () => {
+          try { resolve(JSON.parse(data)); }
+          catch (e) { reject(e); }
+        });
+      });
+      req.on("error", reject);
+      req.on("timeout", () => { req.destroy(); reject(new Error(`Zaman aşımı: ${url}`)); });
+    } catch (e) { reject(e); }
+  });
 }
 
 // ── Yükleme penceresi ───────────────────────────────────────────────────
@@ -310,3 +335,64 @@ ipcMain.handle("connect", async (event, payload) => {
 
 ipcMain.handle("retry", () => autoWakeAndConnect(true));
 ipcMain.on("open-external", (_, url) => shell.openExternal(url));
+
+// ── Yerel Klasör Köprüsü ("📥 Projeyi PC'ye Kaydet" / "📂 Klasörü Aç") ──
+// Ağır GPU/derleme işleri burada YOK — sadece RunPod'daki proje dosyalarının
+// kullanıcının seçtiği yerel klasöre kopyalanması. Her yazım `resolveSafe`
+// (backend/tools/sandbox.py'deki resolve()+relative_to() deseninin JS
+// mirror'u, bkz. sync_guard.js) ile hedef klasör dışına çıkamayacak şekilde
+// doğrulanır.
+
+ipcMain.handle("select-target-folder", async () => {
+  const win = BrowserWindow.getFocusedWindow() || mainWindow;
+  const result = await dialog.showOpenDialog(win, {
+    title: "Hedef Yerel Klasör Seç",
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
+  cfg.lastSyncFolder = result.filePaths[0];
+  saveConfig(cfg);
+  return { ok: true, folder: cfg.lastSyncFolder };
+});
+
+ipcMain.handle("save-project-to-folder", async (_event, folderArg) => {
+  const targetFolder = folderArg || cfg.lastSyncFolder;
+  if (!targetFolder) return { ok: false, error: "Önce bir hedef klasör seçin." };
+  if (!cfg.runpodUrl) return { ok: false, error: "Backend'e bağlı değil." };
+
+  const rootAbs = path.resolve(targetFolder);
+  try {
+    fs.mkdirSync(rootAbs, { recursive: true });
+    const listing = await httpGetJson(`${cfg.runpodUrl}/api/project/files`);
+    const files = Array.isArray(listing?.files) ? listing.files : [];
+    let saved = 0;
+    let skipped = 0;
+    for (const relPath of files) {
+      const dest = resolveSafe(rootAbs, relPath);
+      if (!dest) { skipped++; continue; }
+      let fileRes;
+      try {
+        fileRes = await httpGetJson(`${cfg.runpodUrl}/api/project/file?path=${encodeURIComponent(relPath)}`);
+      } catch {
+        skipped++;
+        continue;
+      }
+      if (!fileRes?.content_b64) { skipped++; continue; }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, Buffer.from(fileRes.content_b64, "base64"));
+      saved++;
+    }
+    cfg.lastSyncFolder = targetFolder;
+    saveConfig(cfg);
+    return { ok: true, saved, skipped, total: files.length, folder: targetFolder };
+  } catch (e) {
+    return { ok: false, error: e.message || String(e) };
+  }
+});
+
+ipcMain.handle("open-target-folder", async () => {
+  if (!cfg.lastSyncFolder) return { ok: false, error: "Henüz kaydedilmiş bir klasör yok." };
+  const errorMsg = await shell.openPath(cfg.lastSyncFolder);
+  if (errorMsg) return { ok: false, error: errorMsg };
+  return { ok: true };
+});
