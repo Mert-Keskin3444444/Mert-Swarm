@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Send, Bot, User } from "lucide-react";
 import ModelSelector from "./ModelSelector";
+import MarkdownMessage from "./MarkdownMessage";
 
 // backend/agents/roles.py'deki AgentRole enum'u ile birebir eşleşmeli —
 // arayüz denetiminde bulundu: burada sadece 7 rol vardı, 12 ajandan 5'i
@@ -82,7 +83,7 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected, 
               borderBottomLeftRadius: m.role==="user" ? "var(--radius-lg)" : 4,
               padding:"11px 15px", fontSize:13, lineHeight:1.6, boxShadow:"var(--shadow-sm)",
               color: m.role==="user" ? "#fff" : "var(--text-main)" }}>
-              <MessageContent content={m.content}/>
+              <MarkdownMessage content={m.content}/>
             </div>
           </div>
         ))}
@@ -94,7 +95,7 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected, 
             <div style={{ background:"var(--bg-panel)", border:"1px solid var(--border)",
               borderRadius:"var(--radius-lg)", borderBottomLeftRadius:4,
               padding:"11px 15px", fontSize:13, boxShadow:"var(--shadow-sm)" }}>
-              <MessageContent content={streamBuffer}/><span style={{ opacity:0.6 }}>▌</span>
+              <MarkdownMessage content={streamBuffer}/><span style={{ opacity:0.6 }}>▌</span>
             </div>
           </div>
         )}
