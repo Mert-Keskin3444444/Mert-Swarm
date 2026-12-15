@@ -11,6 +11,9 @@
   },
   "author": "Mert",
   "license": "MIT",
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
   "devDependencies": {
     "electron":         "^31.0.0",
     "electron-builder": "^24.13.3"
@@ -19,8 +22,14 @@
     "appId":       "com.mert.swarm",
     "productName": "MertSwarm",
     "win": {
-      "target": "portable",
+      "target": "nsis",
       "icon":   "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "artifactName": "MertSwarm-Setup.exe"
     },
     "files": [
       "src/main/**/*",
@@ -31,8 +40,12 @@
       "buildResources": "assets",
       "output":         "release"
     },
-    "portable": {
-      "artifactName": "MertSwarm.exe"
-    }
+    "publish": [
+      {
+        "provider": "github",
+        "owner":    "Mert-Keskin3444444",
+        "repo":     "Mert-Swarm"
+      }
+    ]
   }
 }
