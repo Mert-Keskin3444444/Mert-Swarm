@@ -137,7 +137,8 @@ else
   if git -C "$WORKSPACE" fetch origin "$BRANCH"; then
     git -C "$WORKSPACE" reset --hard "origin/$BRANCH"
     git -C "$WORKSPACE" clean -fd \
-      -e .env -e '.env.*' -e .venv -e .swarm_runtime -e .build_hash \
+      -e .env -e '.env.*' -e .venv -e .swarm_runtime \
+      -e .build_hash -e .backend_hash -e .frontend_hash \
       -e frontend/dist -e frontend/node_modules -e desktop/node_modules -e node_modules \
       -e backend/db
   else
@@ -206,33 +207,30 @@ stage "vLLM supervisor başlatıldı (arka plan, GPU yüklemesi sürüyor — ge
 # okuyup kullanıcıya bekleme göstergesi sunabilir.
 echo "    vLLM arka planda yükleniyor (log: $VLLM_LOG) — backend pip/npm adımlarıyla paralel, beklemeden devam ediliyor."
 
-# 1b. Akıllı build atlaması: requirements.txt + frontend/package-lock.json +
-#     frontend/src içeriğinin hash'i değişmediyse (ve .venv/dist zaten
-#     varsa) pip install / npm ci / npm build tamamen atlanır — her pod
-#     açılışında aynı bağımlılıkları yeniden kurmak en büyük soğuk
-#     başlangıç maliyetlerinden biriydi. Herhangi bir dosya değişirse
-#     (kod değişikliği, bağımlılık güncellemesi) hash de değişir ve build
-#     normal şekilde çalışır — kalite/doğruluk kaybı yok, sadece gereksiz
-#     tekrar kaldırılıyor.
-BUILD_HASH_FILE="$WORKSPACE/.build_hash"
-compute_build_hash() {
-  {
-    cat "$WORKSPACE/backend/requirements.txt" 2>/dev/null
-    cat "$WORKSPACE/frontend/package-lock.json" 2>/dev/null
-    find "$WORKSPACE/frontend/src" -type f -exec sha256sum {} \; 2>/dev/null | sort
-  } | sha256sum | cut -d' ' -f1
-}
-NEW_BUILD_HASH="$(compute_build_hash)"
-OLD_BUILD_HASH=""
-[ -f "$BUILD_HASH_FILE" ] && OLD_BUILD_HASH="$(cat "$BUILD_HASH_FILE")"
-SKIP_BUILD=0
-if [ "$NEW_BUILD_HASH" = "$OLD_BUILD_HASH" ] && [ -d "$VENV" ] && [ -d "$WORKSPACE/frontend/dist" ]; then
-  SKIP_BUILD=1
-fi
-stage "build hash kontrolü tamamlandı (SKIP_BUILD=$SKIP_BUILD)"
+# 1b. Akıllı build atlaması — backend (pip) ve frontend (npm) ARTIK
+#     BAĞIMSIZ hash'leniyor (önceden TEK ortak hash'ti: frontend'de ufak
+#     bir kaynak değişikliği bile gereksiz yere backend pip install'ı da
+#     tetikliyordu ve tam tersi). Herhangi bir dosya değişirse sadece o
+#     tarafın build'i çalışır — kalite/doğruluk kaybı yok.
+BACKEND_HASH_FILE="$WORKSPACE/.backend_hash"
+FRONTEND_HASH_FILE="$WORKSPACE/.frontend_hash"
+NEW_BACKEND_HASH="$(sha256sum "$WORKSPACE/backend/requirements.txt" 2>/dev/null | cut -d' ' -f1)"
+NEW_FRONTEND_HASH="$( { cat "$WORKSPACE/frontend/package-lock.json" 2>/dev/null; \
+  find "$WORKSPACE/frontend/src" -type f -exec sha256sum {} \; 2>/dev/null | sort; } \
+  | sha256sum | cut -d' ' -f1)"
+OLD_BACKEND_HASH=""
+[ -f "$BACKEND_HASH_FILE" ] && OLD_BACKEND_HASH="$(cat "$BACKEND_HASH_FILE")"
+OLD_FRONTEND_HASH=""
+[ -f "$FRONTEND_HASH_FILE" ] && OLD_FRONTEND_HASH="$(cat "$FRONTEND_HASH_FILE")"
+SKIP_PY=0
+[ "$NEW_BACKEND_HASH" = "$OLD_BACKEND_HASH" ] && [ -d "$VENV" ] && SKIP_PY=1
+SKIP_UI=0
+[ "$NEW_FRONTEND_HASH" = "$OLD_FRONTEND_HASH" ] && [ -d "$WORKSPACE/frontend/dist" ] && SKIP_UI=1
+stage "build hash kontrolü tamamlandı (SKIP_PY=$SKIP_PY, SKIP_UI=$SKIP_UI)"
 
-# 2. Python sanal ortam
-if [ "$SKIP_BUILD" = "1" ]; then
+# 2. Python sanal ortam (senkron — backend bunsuz hiç çalışamaz, uvicorn
+#    bu adımı bekleyebilir güvenle).
+if [ "$SKIP_PY" = "1" ]; then
   echo "[2/6] Python bağımlılıkları değişmedi, kurulum atlanıyor (.venv mevcut)."
   source "$VENV/bin/activate"
 else
@@ -241,31 +239,53 @@ else
   source "$VENV/bin/activate"
   pip install --quiet --upgrade pip
   pip install --quiet -r "$WORKSPACE/backend/requirements.txt"
+  echo "$NEW_BACKEND_HASH" > "$BACKEND_HASH_FILE"
 fi
 stage "python venv hazır (adım 2/6)"
 
-# 3. Node.js / npm (UI build)
-if [ "$SKIP_BUILD" = "1" ]; then
-  echo "[3/6] UI bağımlılıkları/kaynağı değişmedi, build atlanıyor (frontend/dist mevcut)."
-else
-  echo "[3/6] UI build kontrol ediliyor..."
+# 3. Node.js / npm (UI build) — Mert'in kesin talebi (2026-12-15): frontend
+#    build'in uvicorn'u ENGELLEMESİ kabul edilemez (2dk'lık 502 bekleme).
+#    frontend/dist zaten diskteyse (çoğu açılış — pod kapanıp açılsa bile
+#    kalıcı volume'de durur), uvicorn bunu HEMEN serve etmeye başlar;
+#    yeniden build gerekiyorsa (SKIP_UI=0) bu build ARKA PLANDA çalışır ve
+#    bittiğinde dosyaları yerinde değiştirir — FastAPI'nin StaticFiles'ı
+#    her isteği diskten okur, bu yüzden restart gerekmeden "canlı" güncellenir.
+#    SADECE dist hiç yoksa (gerçek ilk açılış, serve edilecek içerik yok)
+#    senkron beklenir — o durumda zaten bekleyecek başka içerik yok.
+UI_BUILD_LOG="$WORKSPACE/.swarm_runtime/ui_build.log"
+mkdir -p "$WORKSPACE/.swarm_runtime"
+_ui_build() {
+  echo "[3/6] UI build başlıyor..." >>"$UI_BUILD_LOG"
   if ! command -v node &>/dev/null; then
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-    apt-get install -y nodejs
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >>"$UI_BUILD_LOG" 2>&1
+    apt-get install -y nodejs >>"$UI_BUILD_LOG" 2>&1
   fi
   if ! command -v npm &>/dev/null; then
-    apt-get install -y npm
+    apt-get install -y npm >>"$UI_BUILD_LOG" 2>&1
   fi
-  cd "$WORKSPACE/frontend"
-  npm install --prefer-offline || npm install
-  npm run build || echo "[UYARI] UI build başarısız, devam ediliyor..."
-  cd "$WORKSPACE"
-  echo "    UI build hazır → $WORKSPACE/frontend/dist"
+  cd "$WORKSPACE/frontend" || return 1
+  { npm install --prefer-offline || npm install; } >>"$UI_BUILD_LOG" 2>&1
+  if npm run build >>"$UI_BUILD_LOG" 2>&1; then
+    echo "$NEW_FRONTEND_HASH" > "$FRONTEND_HASH_FILE"
+    echo "    UI build tamamlandı → $WORKSPACE/frontend/dist" >>"$UI_BUILD_LOG"
+  else
+    echo "[UYARI] UI build başarısız — hash yazılmadı, bir sonraki açılışta tekrar denenecek." >>"$UI_BUILD_LOG"
+  fi
+  cd "$WORKSPACE" || true
+}
+if [ "$SKIP_UI" = "1" ]; then
+  echo "[3/6] UI bağımlılıkları/kaynağı değişmedi, build atlanıyor (frontend/dist mevcut)."
+  stage "frontend build atlandı (adım 3/6, SKIP_UI=1)"
+elif [ -d "$WORKSPACE/frontend/dist" ]; then
+  echo "[3/6] UI yeniden inşa gerekiyor ama ESKİ dist zaten mevcut — arka planda build ediliyor, uvicorn bekletilmeyecek (log: $UI_BUILD_LOG)."
+  ( _ui_build; stage "frontend build (arka plan) tamamlandı" ) &
+  UI_BUILD_PID=$!
+  stage "frontend build arka planda başlatıldı (adım 3/6, PID $UI_BUILD_PID) — eski dist bu arada serve ediliyor"
+else
+  echo "[3/6] UI build kontrol ediliyor (gerçek ilk açılış, serve edilecek içerik yok — senkron bekleniyor)..."
+  _ui_build
+  stage "frontend build hazır (adım 3/6, senkron — ilk açılış)"
 fi
-stage "frontend build hazır (adım 3/6)"
-
-# Build başarılıysa yeni hash'i kalıcı yaz (bir sonraki açılış bunu atlasın).
-echo "$NEW_BUILD_HASH" > "$BUILD_HASH_FILE"
 
 # (vLLM supervisor zaten yukarıda, adım 1'in hemen ardından başlatıldı —
 #  bkz. yukarıdaki "4. vLLM başlat" bloğu. Burada tekrar başlatılmaz.)
