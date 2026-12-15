@@ -2,14 +2,24 @@ import React, { useEffect, useRef, useState } from "react";
 import { Send, Bot, User } from "lucide-react";
 import ModelSelector from "./ModelSelector";
 
+// backend/agents/roles.py'deki AgentRole enum'u ile birebir eşleşmeli —
+// arayüz denetiminde bulundu: burada sadece 7 rol vardı, 12 ajandan 5'i
+// (Y1, Y2, KK, PR&Merge, Hata Ayıklayıcı) hiç seçilemiyordu — sağ paneldeki
+// "12 Ajan" etiketi doğruydu ama sohbetten bu 5 role doğrudan mesaj
+// gönderilemiyordu.
 const ROLES = [
-  { value:"koordinator", label:"Koordinatör" },
-  { value:"genel_mudur", label:"Genel Müdür" },
-  { value:"h1",          label:"H1 Backend"  },
-  { value:"h2",          label:"H2 Frontend" },
-  { value:"h3",          label:"H3 RunPod"   },
-  { value:"h4",          label:"H4 Test/CI"  },
-  { value:"arastirmaci", label:"Araştırmacı" },
+  { value:"koordinator",      label:"Koordinatör"            },
+  { value:"genel_mudur",      label:"Genel Müdür"            },
+  { value:"yonetici_1",       label:"Y1 Hız ve Altyapı"      },
+  { value:"yonetici_2",       label:"Y2 Mimari Kalite"       },
+  { value:"h1",               label:"H1 Backend"             },
+  { value:"h2",               label:"H2 Frontend"            },
+  { value:"h3",               label:"H3 RunPod"              },
+  { value:"h4",               label:"H4 Test/CI"             },
+  { value:"kalite_kontrol",   label:"Kalite Kontrol"         },
+  { value:"pr_merge",         label:"PR ve Merge Yöneticisi" },
+  { value:"hata_ayiklayici",  label:"Hata Ayıklayıcı"        },
+  { value:"arastirmaci",      label:"Araştırmacı"            },
 ];
 
 function MessageContent({ content }) {

@@ -56,14 +56,10 @@
 
     <div class="section recommended">
       <h2>Auto-Wake <span class="badge">Önerilen</span></h2>
-      <p style="margin-bottom:12px;">RunPod pod'unu açıp kapatmayı MertSwarm.exe kendisi yönetir.</p>
+      <p style="margin-bottom:12px;">RunPod pod'unu açıp kapatmayı MertSwarm.exe kendisi yönetir. Backend API Key artık elle girilmez — pod ilk açıldığında MertSwarm.exe kendisi üretir ve pod'a otomatik aktarır.</p>
       <div class="field">
         <label>RunPod API Key</label>
         <input id="runpodApiKey" type="password" placeholder="runpod api key"/>
-      </div>
-      <div class="field">
-        <label>Backend API Key</label>
-        <input id="backendApiKey" type="password" placeholder="pod açılışında baslat.sh'nin ürettiği anahtar"/>
       </div>
       <button id="wakeBtn" onclick="saveAndWake()">Kaydet &amp; Pod'u Uyandır</button>
       <div class="error" id="wakeErr"></div>
@@ -77,20 +73,19 @@
       </div>
       <button id="btn" onclick="connect()">Bağlan</button>
       <div class="error" id="err"></div>
+      <div class="hint">Farklı bir backend'e (RunPod dışında, elle kurduğun bir sunucuya) bağlanıyorsan, o sunucunun kendi anahtarını Ayarlar'dan girebilirsin.</div>
     </details>
-    <div class="hint">Backend API Key: pod açılışında runpod/baslat.sh'nin otomatik ürettiği anahtar — pod'un sahibinden al.</div>
   </div>
   <script>
     async function saveAndWake() {
       const runpodApiKey = document.getElementById("runpodApiKey").value.trim();
-      const backendApiKey = document.getElementById("backendApiKey").value.trim();
       if (!runpodApiKey) return;
       const btn = document.getElementById("wakeBtn");
       const err = document.getElementById("wakeErr");
       btn.disabled = true;
       btn.textContent = "Pod uyandırılıyor…";
       err.textContent = "";
-      const res = await window.swarm.connect({ apiKey: runpodApiKey, backendApiKey });
+      const res = await window.swarm.connect({ apiKey: runpodApiKey });
       if (!res.ok) {
         err.textContent = res.error;
         btn.disabled = false;
@@ -116,7 +111,7 @@
     document.getElementById("url").addEventListener("keydown", e => {
       if (e.key === "Enter") connect();
     });
-    document.getElementById("backendApiKey").addEventListener("keydown", e => {
+    document.getElementById("runpodApiKey").addEventListener("keydown", e => {
       if (e.key === "Enter") saveAndWake();
     });
   </script>
