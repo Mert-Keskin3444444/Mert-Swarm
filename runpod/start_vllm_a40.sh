@@ -41,7 +41,12 @@ exec python3 -m vllm.entrypoints.openai.api_server \
   --enforce-eager \
   --host            0.0.0.0 \
   --port            "$PORT" \
-  --served-model-name "$(basename $MODEL)"
+  --served-model-name "$MODEL"
+  # --served-model-name "$MODEL" (ve basename degil): backend (LLM_MODEL/app.py)
+  # chat-completion isteklerinde "model" alanina tam HF adini ("Qwen/...")
+  # koyuyor. served-model-name basename'e kisaltilmis olunca vLLM "model
+  # bulunamadi" (404) donuyordu — served ad istemcinin gonderdigi adla
+  # birebir eslesmeli.
   # --enforce-eager: CUDA graph derlemesini atlar, soguk baslangicta ~30-60sn kazandirir
   # (pod her kapanip acildiginda model GPU'ya yeniden yuklenmek zorunda, bu kacinilmaz;
   #  ama derleme adimini atlayarak bu sureyi kisaltiyoruz)
