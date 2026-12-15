@@ -9,7 +9,25 @@ const path   = require("path");
 const fs     = require("fs");
 const https  = require("https");
 const http   = require("http");
+const { autoUpdater } = require("electron-updater");
 const { ensurePodRunning, stopPod } = require("./runpod_manager");
+
+// ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
+// Kullanıcı hiçbir şey yapmaz: açılışta ve her 10 dk'da bir kontrol edilir,
+// yeni sürüm varsa indirilir ve uygulama kendini yeniden başlatıp günceller.
+autoUpdater.autoDownload = true;
+autoUpdater.autoInstallOnAppQuit = false;
+autoUpdater.logger = console;
+
+function checkForUpdatesQuietly() {
+  autoUpdater.checkForUpdates().catch((e) => console.error("[auto-update] kontrol hatası:", e.message));
+}
+
+autoUpdater.on("update-downloaded", () => {
+  console.log("[auto-update] Yeni sürüm indirildi, uygulama yeniden başlatılıp güncellenecek.");
+  autoUpdater.quitAndInstall(true, true);
+});
+autoUpdater.on("error", (e) => console.error("[auto-update] Hata:", e.message));
 
 // ── Config ──────────────────────────────────────────────────────────────
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
@@ -210,7 +228,11 @@ async function handleQuit(stopPodOnClose) {
 }
 
 // ── App olayları ────────────────────────────────────────────────────────
-app.whenReady().then(() => autoWakeAndConnect());
+app.whenReady().then(() => {
+  checkForUpdatesQuietly();
+  setInterval(checkForUpdatesQuietly, 10 * 60 * 1000); // her 10 dk bir kontrol
+  autoWakeAndConnect();
+});
 
 app.on("before-quit", async (e) => {
   if (isQuitting) return;
