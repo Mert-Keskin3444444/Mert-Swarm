@@ -405,7 +405,17 @@ class _FakeRoute:
         self.continued = True
 
 
-def _install_fake_playwright(monkeypatch, *, redirect_target: str, screenshot_calls: list):
+class _FakeResponse:
+    def __init__(self, url: str, status: int, timing: dict | None):
+        self.url = url
+        self.status = status
+        self.request = types.SimpleNamespace(timing=timing)
+
+
+def _install_fake_playwright(
+    monkeypatch, *, redirect_target: str, screenshot_calls: list,
+    response_status: int = 200, response_timing: dict | None = None,
+):
     """Gerçek Chromium başlatmadan `browser_preview`'ün route-guard mantığını
     test eder: page.goto() sırasında sayfanın `redirect_target`'a gittiğini
     simüle edip kayıtlı guard handler'ını tetikler."""
@@ -415,6 +425,7 @@ def _install_fake_playwright(monkeypatch, *, redirect_target: str, screenshot_ca
         def __init__(self):
             self._console_cb = None
             self._error_cb = None
+            self._response_cb = None
 
         async def route(self, pattern, handler):
             captured["handler"] = handler
@@ -424,12 +435,16 @@ def _install_fake_playwright(monkeypatch, *, redirect_target: str, screenshot_ca
                 self._console_cb = cb
             elif event == "pageerror":
                 self._error_cb = cb
+            elif event == "response":
+                self._response_cb = cb
 
         async def goto(self, url, timeout=None):
             fake_route = _FakeRoute(redirect_target)
             await captured["handler"](fake_route)
             if fake_route.aborted:
                 raise RuntimeError("net::ERR_FAILED (guard aborted)")
+            if self._response_cb:
+                self._response_cb(_FakeResponse(redirect_target, response_status, response_timing))
 
         async def click(self, *a, **k):
             pass
@@ -491,6 +506,38 @@ async def test_browser_preview_allows_safe_navigation(monkeypatch):
     result = await web_tools.browser_preview("https://example.com")
     assert result.ok
     assert screenshot_calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_browser_preview_logs_successful_requests_with_status_and_timing(monkeypatch):
+    """Y2'nin önerisi: önceden sadece engellenen istekler loglanıyordu —
+    başarılı isteklerin durum kodu/süresi de network_log'da görünmeli."""
+    screenshot_calls: list = []
+    _install_fake_playwright(
+        monkeypatch, redirect_target="https://example.com/", screenshot_calls=screenshot_calls,
+        response_status=200, response_timing={"startTime": 10.0, "responseEnd": 42.5},
+    )
+    result = await web_tools.browser_preview("https://example.com")
+    report = json.loads(result.output)
+    assert report["network_log"] == [
+        {"url": "https://example.com/", "status": 200, "duration_ms": 32.5}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_browser_preview_network_log_tolerates_missing_timing(monkeypatch):
+    """Playwright'ta timing her zaman mevcut olmayabilir (ör. engellenmiş bir
+    kaynak) — eksikse ağ logu çökmemeli, sadece duration_ms None kalmalı."""
+    screenshot_calls: list = []
+    _install_fake_playwright(
+        monkeypatch, redirect_target="https://example.com/", screenshot_calls=screenshot_calls,
+        response_status=404, response_timing=None,
+    )
+    result = await web_tools.browser_preview("https://example.com")
+    report = json.loads(result.output)
+    assert report["network_log"] == [
+        {"url": "https://example.com/", "status": 404, "duration_ms": None}
+    ]
 
 
 # ── Gerçek Chromium entegrasyon testi (mock YOK) ────────────────────────────
