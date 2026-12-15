@@ -478,6 +478,24 @@ async def evolve_audit(x_api_key: str | None = Header(default=None)):
     return await run_self_audit()
 
 
+@app.get("/api/git/status")
+async def git_status_summary(x_api_key: str | None = Header(default=None)):
+    """Çalışma alanındaki değişen dosyaları (git status --short) güvenli şekilde döner."""
+    _check_api_key(x_api_key)
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "-C", str(repo_root), "status", "--short",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        lines = [ln for ln in stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        return {"ok": proc.returncode == 0, "files": lines[:50]}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "files": [], "error": str(exc)}
+
+
 # ── React UI catch-all (SPA) ──────────────────────────────────────────────
 
 @app.get("/{full_path:path}")

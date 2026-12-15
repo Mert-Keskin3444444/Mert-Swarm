@@ -1,14 +1,15 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useSwarm } from "./hooks/useSwarm";
 
 // Paneller — kendi dosyalarından import
-import LeftPanel     from "./components/LeftPanel";
-import ChatPanel     from "./components/ChatPanel";
-import RightPanel    from "./components/RightPanel";
-import SettingsPanel from "./components/SettingsPanel";
-import ProjectsPanel from "./components/ProjectsPanel";
-import PinnedPanel   from "./components/PinnedPanel";
-import RunPodPanel   from "./components/RunPodPanel";
+import LeftPanel      from "./components/LeftPanel";
+import ChatPanel      from "./components/ChatPanel";
+import RightPanel     from "./components/RightPanel";
+import SettingsPanel  from "./components/SettingsPanel";
+import ProjectsPanel  from "./components/ProjectsPanel";
+import PinnedPanel    from "./components/PinnedPanel";
+import RunPodPanel    from "./components/RunPodPanel";
+import CommandPalette from "./components/CommandPalette";
 
 const INITIAL_MSG = {
   role: "assistant",
@@ -29,9 +30,21 @@ function loadSessions() {
 
 export default function App() {
   const [activeNav, setActiveNav] = useState("new");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [sessions, setSessions] = useState(loadSessions);
   const [activeSessionId, setActiveSessionId] = useState(() => loadSessions()[0].id);
   const { agentStatus, connected, authError, streamBuffer, streaming, lastError, sendMessage } = useSwarm();
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
 
@@ -138,6 +151,15 @@ export default function App() {
         )}
       </main>
       <RightPanel agentStatus={agentStatus} />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onAction={(id) => {
+          if (id === "new") handleNewChat();
+          else if (id === "audit") setActiveNav("runpod");
+          else setActiveNav(id);
+        }}
+      />
     </div>
   );
 }

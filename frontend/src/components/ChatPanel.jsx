@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Send, Bot, User, Mic, MicOff, FileDown } from "lucide-react";
+import { Send, Bot, User, Mic, MicOff, FileDown, Copy, Check, Pin, RotateCcw } from "lucide-react";
 import ModelSelector from "./ModelSelector";
 import MarkdownMessage from "./MarkdownMessage";
 
@@ -33,9 +33,39 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
   const [input, setInput] = useState("");
   const [role,  setRole]  = useState("koordinator");
   const [listening, setListening] = useState(false);
+  const [copiedIdx, setCopiedIdx] = useState(-1);
+  const [pinnedIdx, setPinnedIdx] = useState(-1);
   const bottomRef  = useRef(null);
   const prevStream = useRef(false);
   const recogRef   = useRef(null);
+
+  function copyMsg(idx, text) {
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(-1), 1600);
+    }).catch(() => {});
+  }
+
+  function pinMsg(idx, text) {
+    try {
+      const raw = localStorage.getItem("mert_swarm_pins");
+      const existing = raw ? JSON.parse(raw) : [];
+      const next = [{ id: `pin-${Date.now()}`, title: text.slice(0, 32).trim() || "Sabit Not", text }, ...existing];
+      localStorage.setItem("mert_swarm_pins", JSON.stringify(next.slice(0, 40)));
+      setPinnedIdx(idx);
+      setTimeout(() => setPinnedIdx(-1), 1600);
+    } catch { /* ignore */ }
+  }
+
+  function retryLast(idx) {
+    if (!connected || streaming) return;
+    for (let j = idx - 1; j >= 0; j--) {
+      if (messages[j]?.role === "user") {
+        onSend(role, messages[j].content);
+        break;
+      }
+    }
+  }
 
   const SpeechRecognition = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
 
@@ -130,6 +160,30 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
               color: m.role==="user" ? "#fff" : "var(--text-main)" }}>
               <MarkdownMessage content={m.content}/>
             </div>
+            {m.role === "assistant" && (
+              <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:2 }}>
+                <button onClick={() => copyMsg(i, m.content)} title="Yanıtı kopyala" style={{
+                  display:"flex", alignItems:"center", gap:4, border:"none", background:"transparent",
+                  color: copiedIdx === i ? "var(--green)" : "var(--text-dim)", fontSize:11, cursor:"pointer", padding:"2px 5px",
+                }}>
+                  {copiedIdx === i ? <><Check size={11}/> Kopyalandı</> : <><Copy size={11}/> Kopyala</>}
+                </button>
+                <button onClick={() => pinMsg(i, m.content)} title="Sabitlenmiş sekmesine ekle" style={{
+                  display:"flex", alignItems:"center", gap:4, border:"none", background:"transparent",
+                  color: pinnedIdx === i ? "var(--accent)" : "var(--text-dim)", fontSize:11, cursor:"pointer", padding:"2px 5px",
+                }}>
+                  <Pin size={11}/> {pinnedIdx === i ? "Sabitlendi" : "Sabitle"}
+                </button>
+                {i > 0 && (
+                  <button onClick={() => retryLast(i)} disabled={!connected||streaming} title="Yeniden üret" style={{
+                    display:"flex", alignItems:"center", gap:4, border:"none", background:"transparent",
+                    color:"var(--text-dim)", fontSize:11, cursor: (!connected||streaming) ? "default" : "pointer", padding:"2px 5px",
+                  }}>
+                    <RotateCcw size={11}/> Yeniden
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ))}
         {streaming && streamBuffer && (

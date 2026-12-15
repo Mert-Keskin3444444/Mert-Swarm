@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { FolderGit2, Rocket, Sparkles, Bug, Play, FolderOpen, Plus } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { FolderGit2, Rocket, Sparkles, Bug, Play, FolderOpen, Plus, GitBranch, RefreshCw } from "lucide-react";
 
 const QUICK_TEMPLATES = [
   {
@@ -41,6 +41,24 @@ export default function ProjectsPanel({ onLaunchPrompt }) {
   });
   const [newName, setNewName] = useState("");
   const [newPath, setNewPath] = useState("");
+  const [gitFiles, setGitFiles] = useState([]);
+  const [gitLoading, setGitLoading] = useState(false);
+
+  async function fetchGitStatus() {
+    setGitLoading(true);
+    try {
+      const key = new URLSearchParams(window.location.search).get("api_key") || localStorage.getItem("mert_swarm_api_key") || "";
+      const res = await fetch("/api/git/status", { headers: key ? { "x-api-key": key } : {} });
+      if (res.ok) {
+        const data = await res.json();
+        setGitFiles(data.files || []);
+      }
+    } catch { /* ignore */ } finally {
+      setGitLoading(false);
+    }
+  }
+
+  useEffect(() => { fetchGitStatus(); }, []);
 
   function addProject(e) {
     e.preventDefault();
@@ -148,7 +166,7 @@ export default function ProjectsPanel({ onLaunchPrompt }) {
 
       {/* Hızlı Görev Şablonları */}
       <h2 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12, color: "var(--text-muted)" }}>Hızlı Görev Şablonları</h2>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12, marginBottom: 28 }}>
         {QUICK_TEMPLATES.map(({ id, icon: Icon, title, desc, prompt, color }) => (
           <button
             key={id}
@@ -166,6 +184,30 @@ export default function ProjectsPanel({ onLaunchPrompt }) {
             <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>{desc}</span>
           </button>
         ))}
+      </div>
+
+      {/* Canlı Değişen Dosyalar (git status) */}
+      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <GitBranch size={15} color="var(--accent)" />
+            <span style={{ fontSize: 14, fontWeight: 600 }}>Değişen Dosyalar ({gitFiles.length})</span>
+          </div>
+          <button onClick={fetchGitStatus} disabled={gitLoading} style={{
+            display: "flex", alignItems: "center", gap: 5, padding: "5px 10px",
+            borderRadius: "var(--radius-sm)", border: "1px solid var(--border)",
+            background: "var(--bg-deep)", color: "var(--text-muted)", fontSize: 11, cursor: "pointer",
+          }}>
+            <RefreshCw size={12} /> Yenile
+          </button>
+        </div>
+        {gitFiles.length === 0 ? (
+          <div style={{ fontSize: 12, color: "var(--text-dim)" }}>Çalışma alanı temiz — bekleyen dosya değişikliği yok.</div>
+        ) : (
+          <pre style={{ margin: 0, fontSize: 12, maxHeight: 180, overflowY: "auto" }}>
+            {gitFiles.join("\n")}
+          </pre>
+        )}
       </div>
     </div>
   );
