@@ -34,13 +34,22 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8000")
 LLM_MODEL    = os.getenv("LLM_MODEL",    "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ")
 LLM_API_KEY  = os.getenv("LLM_API_KEY",  "dummy")
 
-# Opsiyonel erişim koruması: set edilirse /api/* ve /ws bu anahtarı ister.
-# Boşsa (varsayılan) herkese açık kalır — geriye dönük uyumluluk için.
+# Erişim koruması: /api/* ve /ws için ZORUNLU. MERT_SWARM_API_KEY boşsa
+# (örn. runpod/baslat.sh henüz çalışmadıysa) güvenli varsayılan uygulanır:
+# tüm korumalı uçlar reddedilir. "Boşsa herkese açık" eski davranışı kaldırıldı
+# — bu bir güvenlik açığıydı (RunPod proxy URL'si tahmin/keşfedilirse tam
+# yetkisiz erişim). Bilinçli olarak halka açık bırakılan tek uç:
+# /api/desktop/latest (kendi GitHub token kontrolünü kendi yapan release proxy'si).
 MERT_SWARM_API_KEY = os.getenv("MERT_SWARM_API_KEY", "")
 
 
 def _check_api_key(key: str | None) -> None:
-    if MERT_SWARM_API_KEY and key != MERT_SWARM_API_KEY:
+    if not MERT_SWARM_API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MERT_SWARM_API_KEY yapılandırılmamış — güvenlik nedeniyle erişim reddedildi.",
+        )
+    if key != MERT_SWARM_API_KEY:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Geçersiz API anahtarı.")
 
 # React build çıktısı: /workspace/mert-swarm/frontend/dist
@@ -129,8 +138,8 @@ async def chat(req: ChatRequest, x_api_key: str | None = Header(default=None)):
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
-    if MERT_SWARM_API_KEY and api_key != MERT_SWARM_API_KEY:
-        await websocket.close(code=4401, reason="Geçersiz API anahtarı.")
+    if not MERT_SWARM_API_KEY or api_key != MERT_SWARM_API_KEY:
+        await websocket.close(code=4401, reason="Geçersiz veya eksik API anahtarı.")
         return
     await websocket.accept()
     _ws_clients.append(websocket)

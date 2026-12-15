@@ -75,6 +75,28 @@ for i in $(seq 1 36); do
   sleep 5
 done
 
+# 4b. API anahtarı — /api/* + /ws artık anahtarsız erişimi reddediyor
+#     (güvenlik açığı kapatıldı). Zaten set edilmişse veya .env'de kayıtlıysa
+#     dokunulmaz; yoksa güçlü rastgele bir anahtar üretilip .env'e kalıcı
+#     yazılır (pod yeniden başlasa bile aynı anahtar kullanılmaya devam eder).
+ENV_FILE="$WORKSPACE/.env"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+if [ -z "${MERT_SWARM_API_KEY:-}" ]; then
+  echo "[4b/6] MERT_SWARM_API_KEY ayarlı değil — yeni anahtar üretiliyor..."
+  MERT_SWARM_API_KEY="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  umask 177
+  echo "MERT_SWARM_API_KEY=$MERT_SWARM_API_KEY" >> "$ENV_FILE"
+  echo "    ⚠ Yeni anahtar $ENV_FILE dosyasına yazıldı (değeri log'a basılmaz)."
+else
+  echo "[4b/6] MERT_SWARM_API_KEY zaten ayarlı, dokunulmadı."
+fi
+export MERT_SWARM_API_KEY
+
 # 5. Backend başlat
 echo "[5/6] FastAPI backend başlatılıyor (port $PORT)..."
 source "$VENV/bin/activate"
@@ -104,6 +126,8 @@ echo "  ✓ Mert Swarm HAZIR"
 echo "  UI + API: http://localhost:$PORT"
 echo "  RunPod proxy: https://<POD_ID>-$PORT.proxy.runpod.net"
 echo "  MertSwarm.exe → yukarıdaki URL'i gir"
+echo "  API anahtarı $ENV_FILE içinde (MERT_SWARM_API_KEY) — UI'ye bağlanırken"
+echo "  URL'e ?api_key=<anahtar> ekle, aksi halde /ws reddedilir."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # PID'leri kaydet (durdurma için)
