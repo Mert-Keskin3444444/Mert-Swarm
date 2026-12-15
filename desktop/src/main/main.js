@@ -207,6 +207,14 @@ function createMainWindow(url) {
       preload: path.join(__dirname, "preload.js") },
     show: false,
   });
+  let shown = false;
+  const revealMainWindow = () => {
+    if (shown || !mainWindow || mainWindow.isDestroyed()) return;
+    shown = true;
+    mainWindow.show();
+    if (loadWin && !loadWin.isDestroyed()) loadWin.close();
+  };
+
   let loadRetries = 0;
   let blankRetries = 0;
   mainWindow.webContents.on("did-fail-load", (_e, code) => {
@@ -217,25 +225,33 @@ function createMainWindow(url) {
     }, 1500);
   });
   mainWindow.webContents.on("did-finish-load", () => {
-    if (blankRetries >= 2) return;
-    setTimeout(async () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
+    // React #root gerçekten dolana kadar pencereyi gösterme — sıfır siyah ekran!
+    const started = Date.now();
+    const pollRendered = async () => {
+      if (shown || !mainWindow || mainWindow.isDestroyed()) return;
       try {
-        const empty = await mainWindow.webContents.executeJavaScript(
-          "!(document.getElementById('root') && document.getElementById('root').childElementCount > 0)"
+        const rendered = await mainWindow.webContents.executeJavaScript(
+          "Boolean(document.getElementById('root') && document.getElementById('root').childElementCount > 0)"
         );
-        if (empty && blankRetries < 2) {
-          blankRetries += 1;
-          mainWindow.webContents.reloadIgnoringCache();
+        if (rendered) {
+          revealMainWindow();
+          return;
         }
       } catch { /* ignore */ }
-    }, 1200);
+      if (Date.now() - started < 4500) {
+        setTimeout(pollRendered, 150);
+      } else if (blankRetries < 2) {
+        blankRetries += 1;
+        mainWindow.webContents.reloadIgnoringCache();
+      } else {
+        revealMainWindow();
+      }
+    };
+    setTimeout(pollRendered, 120);
   });
   mainWindow.loadURL(url);
-  mainWindow.once("ready-to-show", () => {
-    mainWindow.show();
-    if (loadWin && !loadWin.isDestroyed()) loadWin.close();
-  });
+  // Güvenlik fallback'i: 12 sn içinde hiçbir şey olmazsa pencereyi yine de göster.
+  setTimeout(revealMainWindow, 12000);
   mainWindow.webContents.setWindowOpenHandler(({ url: u }) => {
     shell.openExternal(u); return { action: "deny" };
   });
