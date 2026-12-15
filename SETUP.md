@@ -87,6 +87,16 @@ Mert-Swarm/
 - `desktop-build` (Windows, Node 20): `npm install` + `build:check` ile Electron tarafını doğrular.
 - Her push'ta otomatik tetiklenir; her iki job da yeşil olmadan değişiklik güvenilir sayılmaz.
 
+**MertSwarm.exe auto-update (private repo proxy):**
+Repo private olduğundan `electron-updater`'ın runtime güncelleme kontrolü
+GitHub'ın `github` sağlayıcısıyla doğrudan çalışmaz (auth'suz 404). RunPod
+pod'unda `GITHUB_RELEASE_TOKEN` ortam değişkenine salt-okunur (`Contents: read`
+yetkili) bir GitHub PAT koyun — `backend/api/desktop_update.py` bu token ile
+`GET /api/desktop/latest/{dosya}` üzerinden en son release asset'ini (
+`latest.yml`, `.exe`, `.blockmap`) proxy'ler; `main.js` `autoUpdater`'ı bu
+endpoint'e `generic` sağlayıcıyla yönlendirir. Token hiçbir zaman `.exe`'ye
+gömülmez.
+
 **Yerel geliştirme:**
 ```powershell
 # Backend testleri
