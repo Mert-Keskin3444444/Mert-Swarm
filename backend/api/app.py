@@ -134,6 +134,33 @@ async def chat(req: ChatRequest, x_api_key: str | None = Header(default=None)):
     return {"role": role.value, "reply": reply}
 
 
+class ResetRequest(BaseModel):
+    role: str | None = None  # None/boş -> tüm ajanlar (masaüstü "yeni sohbet" eylemi)
+
+
+@app.post("/api/reset")
+async def reset(req: ResetRequest, x_api_key: str | None = Header(default=None)):
+    """Masaüstü istemcinin "yeni sohbet/konu" eylemi — Temiz Mod sıfırlaması.
+
+    Bir rol verilmişse sadece o ajanın RAM geçmişi, verilmemişse tüm
+    ajanların geçmişi sıfırlanır (bkz. SwarmEngine.reset_agent/reset_all_agents).
+    """
+    _check_api_key(x_api_key)
+    touch()
+    if req.role:
+        try:
+            role = AgentRole(req.role)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Bilinmeyen rol: {req.role}") from None
+        await engine.reset_agent(role)
+        reset_target = role.value
+    else:
+        await engine.reset_all_agents()
+        reset_target = "all"
+    await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
+    return {"reset": reset_target}
+
+
 # ── WebSocket ─────────────────────────────────────────────────────────────
 
 @app.websocket("/ws")
@@ -168,6 +195,21 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                     full += chunk
                     await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
                 await websocket.send_json({"type": "stream_end", "full": full})
+                await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
+            elif msg.get("type") == "reset":
+                role_str = msg.get("role")
+                if role_str:
+                    try:
+                        role = AgentRole(role_str)
+                    except ValueError:
+                        await websocket.send_json({"type": "error", "message": f"Bilinmeyen rol: {role_str}"})
+                        continue
+                    await engine.reset_agent(role)
+                    reset_target = role.value
+                else:
+                    await engine.reset_all_agents()
+                    reset_target = "all"
+                await websocket.send_json({"type": "reset_done", "reset": reset_target})
                 await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
     except WebSocketDisconnect:
         pass
