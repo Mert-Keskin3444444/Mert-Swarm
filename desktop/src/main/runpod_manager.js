@@ -105,7 +105,7 @@ async function terminatePod(apiKey, podId) {
  * @param {string} volumeId  - esp5gmxb9r (kalıcı network volume)
  * @param {string} startCmd  - /workspace/mert-swarm/runpod/baslat.sh
  */
-async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
+async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http,22/tcp", backendApiKey }) {
   const data = await gqlRequest(apiKey, `
     mutation($input: PodFindAndDeployOnDemandInput!) {
       podFindAndDeployOnDemand(input: $input) {
@@ -120,7 +120,9 @@ async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
       gpuCount: 1,
       cloudType: "SECURE",
       dataCenterId: "CA-MTL-1",
-      startSsh: false,
+      // Canlı A40 teşhisi için SSH açık — ayrıca exec-pod/manuel log takibi
+      // artık 22/tcp üzerinden de mümkün (7779/http backend portuna ek).
+      startSsh: true,
       ports,
       networkVolumeId: volumeId,
       volumeMountPath: "/workspace",
@@ -135,7 +137,11 @@ async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
       // argüman olarak verir — executable bit hiç gerekmez. Dosya yoksa
       // (ilk pod açılışı, boş volume) önce repoyu klonlar.
       dockerArgs: `bash -c '[ -f ${startCmd} ] || git clone https://github.com/Mert-Keskin3444444/Mert-Swarm.git /workspace/mert-swarm; exec bash ${startCmd}'`,
-      env: [],
+      // Masaüstü istemci ile backend'in MERT_SWARM_API_KEY'i HER ZAMAN
+      // eşleşsin diye (sıfır-ayar 401 çözümü), Electron'un ürettiği/kayıtlı
+      // anahtar pod ortamına env olarak gönderilir. baslat.sh tarafı bunu
+      // .env'deki eski anahtarın önüne alacak şekilde H4 kapsamında ele alınıyor.
+      env: backendApiKey ? [{ key: "MERT_SWARM_API_KEY", value: backendApiKey }] : [],
     },
   });
   return data.podFindAndDeployOnDemand;
@@ -148,7 +154,7 @@ async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
  * 3. GPU yoksa eski pod'u sil + yeni aç
  * 4. Pod ID'sini kaydet (config'e)
  */
-async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus) {
+async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus, backendApiKey) {
   onStatus("Pod durumu kontrol ediliyor…");
   const pods = await listPods(apiKey);
   const existing = pods.find(
@@ -173,7 +179,7 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus) {
         // çağırıyordu — bu kurala doğrudan aykırıydı. Eski pod EXITED ($0)
         // olarak bırakılır, sadece aynı kalıcı volume ile yeni bir pod açılır.
         onStatus("GPU yetersiz — eski pod kapalı ($0) bırakılıyor, aynı volume ile yenisi açılıyor…");
-        const newPod = await createPod(apiKey, { volumeId, startCmd });
+        const newPod = await createPod(apiKey, { volumeId, startCmd, backendApiKey });
         onStatus(`Yeni pod açıldı: ${newPod.id}`);
         return newPod.id;
       }
@@ -182,7 +188,7 @@ async function ensurePodRunning(apiKey, volumeId, startCmd, onStatus) {
   } else {
     // Hiç pod yok
     onStatus("Pod bulunamadı — yeni A40 açılıyor…");
-    const newPod = await createPod(apiKey, { volumeId, startCmd });
+    const newPod = await createPod(apiKey, { volumeId, startCmd, backendApiKey });
     onStatus(`Pod açıldı: ${newPod.id}`);
     return newPod.id;
   }

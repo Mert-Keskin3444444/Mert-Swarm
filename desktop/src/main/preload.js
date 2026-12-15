@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("swarm", {
   connect:      (url)  => ipcRenderer.invoke("connect", url),
+  retry:        (data) => ipcRenderer.invoke("retry", data),
   getConfig:    ()     => ipcRenderer.invoke("get-config"),
   saveSettings: (data) => ipcRenderer.invoke("save-settings", data),
   openExternal: (url)  => ipcRenderer.send("open-external", url),

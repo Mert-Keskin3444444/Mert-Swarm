@@ -128,6 +128,44 @@ test("createPod: dockerArgs executable bit gerektirmez (exec bash <path>, bash -
   );
 });
 
+test("createPod: backendApiKey verilirse MERT_SWARM_API_KEY env olarak gönderilir, startSsh açık ve 22/tcp port listesinde (sıfır-ayar 401 çözümü + canlı teşhis)", async (t) => {
+  let sentInput = null;
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ variables }) => {
+      sentInput = variables.input;
+      return { data: { podFindAndDeployOnDemand: { id: "new-pod", desiredStatus: "RUNNING" } } };
+    })
+  );
+
+  await createPod("fake-key", {
+    volumeId: "esp5gmxb9r",
+    startCmd: "/workspace/mert-swarm/runpod/baslat.sh",
+    backendApiKey: "deadbeef",
+  });
+
+  assert.deepEqual(sentInput.env, [{ key: "MERT_SWARM_API_KEY", value: "deadbeef" }]);
+  assert.equal(sentInput.startSsh, true);
+  assert.ok(sentInput.ports.includes("22/tcp"), "SSH teşhisi için 22/tcp port listesinde olmalı");
+});
+
+test("createPod: backendApiKey verilmezse env boş dizi olarak gönderilir (geriye dönük uyum)", async (t) => {
+  let sentInput = null;
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ variables }) => {
+      sentInput = variables.input;
+      return { data: { podFindAndDeployOnDemand: { id: "new-pod", desiredStatus: "RUNNING" } } };
+    })
+  );
+
+  await createPod("fake-key", { volumeId: "esp5gmxb9r", startCmd: "/workspace/mert-swarm/runpod/baslat.sh" });
+
+  assert.deepEqual(sentInput.env, []);
+});
+
 test("ensurePodRunning: pod zaten RUNNING ise hiçbir şey başlatılmaz/silinmez", async (t) => {
   const calls = [];
   t.mock.method(

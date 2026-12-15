@@ -7,6 +7,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
 const path   = require("path");
 const fs     = require("fs");
+const crypto = require("crypto");
 const https  = require("https");
 const http   = require("http");
 const { autoUpdater } = require("electron-updater");
@@ -235,6 +236,14 @@ async function autoWakeAndConnect(onRetry = false) {
     return;
   }
 
+  // Backend API Key hiç girilmediyse (sıfır-ayar), uygulama kendisi üretir
+  // ve kalıcı olarak config.json'a yazar — kullanıcı tek karakter key
+  // girmeden pod ile masaüstü istemci her zaman aynı anahtarı kullanır.
+  if (!cfg.backendApiKey) {
+    cfg.backendApiKey = crypto.randomBytes(32).toString("hex");
+    saveConfig(cfg);
+  }
+
   try {
     // Adım 1: Pod başlat
     sendLoadingStep("pod");
@@ -242,7 +251,8 @@ async function autoWakeAndConnect(onRetry = false) {
       runpodApiKey,
       volumeId,
       START_CMD,
-      (msg) => sendLoadingStatus(msg)
+      (msg) => sendLoadingStatus(msg),
+      cfg.backendApiKey
     );
     cfg.podId = podId;
     saveConfig(cfg);
@@ -260,10 +270,6 @@ async function autoWakeAndConnect(onRetry = false) {
 
     // Adım 3: Bağlan
     sendLoadingStep("connect");
-    if (!cfg.backendApiKey) {
-      sendLoadingStatus("⚠ Backend API Key ayarlı değil — Ayarlar'dan girmezsen bağlantı reddedilebilir.");
-      await new Promise(r => setTimeout(r, 1500));
-    }
     sendLoadingStatus("Bağlanıyor…");
     const connectUrl = withApiKey(backendUrl, cfg.backendApiKey);
     cfg.runpodUrl = connectUrl;
@@ -364,7 +370,12 @@ ipcMain.handle("connect", async (event, payload) => {
   return await connectDirectByUrl(url, setupWin);
 });
 
-ipcMain.handle("retry", () => autoWakeAndConnect(true));
+ipcMain.handle("retry", (event, payload) => {
+  const newRunpodApiKey = payload?.runpodApiKey;
+  if (newRunpodApiKey) cfg.runpodApiKey = newRunpodApiKey;
+  saveConfig(cfg);
+  return autoWakeAndConnect(true);
+});
 ipcMain.on("open-external", (_, url) => shell.openExternal(url));
 
 // ── Yerel Klasör Köprüsü ("📥 Projeyi PC'ye Kaydet" / "📂 Klasörü Aç") ──
