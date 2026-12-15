@@ -11,6 +11,7 @@ const crypto = require("crypto");
 const { autoUpdater } = require("electron-updater");
 const { ensurePodRunning, stopPod } = require("./runpod_manager");
 const { resolveSafe } = require("./sync_guard");
+const { executeLocal } = require("./local_exec");
 const { apiKeyFromUrl, backendUrl: urlWithPath, withApiKey, healthUrl } = require("./backend_url");
 
 // ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
@@ -59,13 +60,17 @@ autoUpdater.on("error", (e) => console.error("[auto-update] Hata:", e.message));
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
 
 function loadConfig() {
+  const defaults = { runpodApiKey: "", backendApiKey: "", volumeId: "esp5gmxb9r", podId: "", runpodUrl: "", stopOnClose: true, fullAutonomy: true };
   try {
     const raw = fs.readFileSync(CONFIG_PATH, "utf8");
     // Bazı editörler/araçlar config.json'u UTF-8 BOM ile yazabilir — BOM'lu
     // JSON.parse SyntaxError atar ve kullanıcı sessizce sıfır config'e düşer.
-    return JSON.parse(raw.replace(/^﻿/, ""));
+    const parsed = JSON.parse(raw.replace(/^﻿/, ""));
+    // Eski config.json'larda fullAutonomy alanı yok — mert'in talebiyle
+    // varsayılan AÇIK olmalı, bu yüzden sadece açıkça false ise kapalı sayılır.
+    return { ...defaults, ...parsed, fullAutonomy: parsed.fullAutonomy !== false };
   }
-  catch { return { runpodApiKey: "", backendApiKey: "", volumeId: "esp5gmxb9r", podId: "", runpodUrl: "", stopOnClose: true }; }
+  catch { return defaults; }
 }
 function saveConfig(c) {
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
@@ -382,6 +387,7 @@ ipcMain.handle("save-settings", (_, data) => {
   if (data.volumeId)   cfg.volumeId   = data.volumeId;
   if (data.runpodUrl)  cfg.runpodUrl  = data.runpodUrl;
   if (typeof data.stopOnClose === "boolean") cfg.stopOnClose = data.stopOnClose;
+  if (typeof data.fullAutonomy === "boolean") cfg.fullAutonomy = data.fullAutonomy;
   saveConfig(cfg);
   // Ana pencere zaten açıksa, yeni anahtarın hemen etkili olması için
   // sayfayı güncel URL'le yeniden yükle (kullanıcı uygulamayı yeniden
@@ -485,4 +491,16 @@ ipcMain.handle("open-target-folder", async () => {
   const errorMsg = await shell.openPath(cfg.lastSyncFolder);
   if (errorMsg) return { ok: false, error: errorMsg };
   return { ok: true };
+});
+
+// ── Yerel Yürütme Köprüsü (Tam Otonom Mod) — bkz. CLAUDE.md §1b ────────
+// Backend'den local_exec_request alan renderer (useSwarm.js), gerçek
+// işlemi KENDİSİ yapmaz — bu IPC ile ana sürece (Node entegrasyonu olan
+// taraf) devreder. "Tam Otonom Mod" anahtarı KAPALIYSA (mert'in tercihi),
+// köprü tamamen devre dışı — per-call onay EKLENMEZ, sadece açık/kapalı.
+ipcMain.handle("local-exec", async (_event, request) => {
+  if (!cfg.fullAutonomy) {
+    return { ok: false, error: "Tam Otonom Mod kapalı — yerel yürütme köprüsü devre dışı." };
+  }
+  return executeLocal(request || {});
 });

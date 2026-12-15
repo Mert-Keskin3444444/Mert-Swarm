@@ -11,4 +11,7 @@ contextBridge.exposeInMainWorld("swarm", {
   selectTargetFolder:  ()        => ipcRenderer.invoke("select-target-folder"),
   saveProjectToFolder: (folder) => ipcRenderer.invoke("save-project-to-folder", folder),
   openTargetFolder:    ()        => ipcRenderer.invoke("open-target-folder"),
+
+  // Yerel Yürütme Köprüsü (Tam Otonom Mod) — bkz. CLAUDE.md §1b
+  localExec: (request) => ipcRenderer.invoke("local-exec", request),
 });

@@ -13,11 +13,21 @@ Mert'in kalıcı talebi: bu 6 kural, bu depoda çalışan **tüm ekip için isti
 
 Bu depoda çalışan her ajan/oturum (lokal veya bulut) aşağıdaki kuralları uygulamak zorundadır.
 
-## 1. Yerel PC Kullanılmaz
+## 1. Yerel PC Kullanılmaz (geliştirme/build/test için — bkz. §1b istisnası)
 
-Kullanıcının fiziksel bilgisayarında hiçbir kurulum/build/test yapılmaz. Tüm kod GitHub üzerinden, tüm çalıştırma RunPod pod veya GitHub Actions/cloud session üzerinden yürütülür. Geçici işlem gerekiyorsa sistem temp dizini kullanılır, kullanıcının görünür klasörlerine (Desktop vb.) hiçbir şey yazılmaz.
+Kullanıcının fiziksel bilgisayarında hiçbir kurulum/build/test yapılmaz (bu projenin kendi geliştirme süreci için). Tüm kod GitHub üzerinden, tüm çalıştırma RunPod pod veya GitHub Actions/cloud session üzerinden yürütülür. Geçici işlem gerekiyorsa sistem temp dizini kullanılır.
 
-**İstisna — Yerel Klasör Köprüsü:** Masaüstü istemcideki ("📥 Projeyi PC'ye Kaydet") özelliği, YALNIZCA kullanıcının Electron klasör seçiciyle açıkça seçtiği hedef klasöre nihai proje dosyalarını/exe'lerini kaydedebilir (path-traversal korumalı, bkz. `desktop/src/main/sync_guard.js` + `backend/tools/sync_tools.py`). Bu dar istisna dışında kurulum/build/test/log yasağı aynen geçerlidir — bu özellik hiçbir şeyi yerelde derlemez/çalıştırmaz, sadece RunPod'dan kullanıcının seçtiği klasöre tek yönlü, salt-okunur dosya kopyalar.
+**İstisna — Yerel Klasör Köprüsü (salt-okunur):** Masaüstü istemcideki ("📥 Projeyi PC'ye Kaydet") özelliği, YALNIZCA kullanıcının Electron klasör seçiciyle açıkça seçtiği hedef klasöre nihai proje dosyalarını/exe'lerini kaydedebilir (path-traversal korumalı, bkz. `desktop/src/main/sync_guard.js` + `backend/tools/sync_tools.py`). Bu özellik hiçbir şeyi yerelde derlemez/çalıştırmaz, sadece RunPod'dan kullanıcının seçtiği klasöre tek yönlü, salt-okunur dosya kopyalar.
+
+## 1b. Yerel Yürütme Köprüsü — Mert'in Kendi PC'si (Tam Otonom Mod)
+
+Mert'in açık onayı ile (2026-12-15, proje thread'inde kendi cümleleriyle: "bu benim kendi kişisel Windows bilgisayarım ve kendi lokal ajanım"), §1'den AYRI ve ondan daha geniş bir özellik: ajanlar (Koordinatör + tüm Kodcu/Hata Ayıklayıcı rolleri), masaüstü istemci üzerinden mert'in KENDİ Windows PC'sinde gerçek dosya okuma/yazma/düzenleme/silme ve terminal komutu çalıştırma yeteneğine sahiptir.
+
+- **Mimari:** backend → masaüstü (aynı `/ws` kanalı) `local_exec_request` ({id, op: fs_read|fs_write|fs_delete|run_command, ...}); masaüstü ana süreç (`desktop/src/main/main.js`, Node entegrasyonu) gerçek işlemi yapar, `local_exec_result` ({id, ok, data|error}) olarak geri döner. Renderer süreci bu işlemleri YAPMAZ, sadece `preload.js` köprüsüyle ana sürece devreder.
+- **"Tam Otonom Mod (Onaysız Çalış)" anahtarı:** Ayarlar panelinde, varsayılan **AÇIK**. Per-call onay adımı YOKTUR ve eklenmeyecektir — mert'in açık talebi budur.
+- **Tek güvenlik sınırı:** Hedef yol ÖNCE canonicalize edilir (symlink/junction/8.3 kısa ad çözümü — `fs.realpathSync.native`), SONRA canonical path'in `C:\Windows` (System32 dahil) alt ağacında olup olmadığı kontrol edilir. Düz string prefix kontrolü YETERSİZDİR (bypass edilebilir) — canonicalize-sonra-kontrol-et deseni zorunludur. Bunun dışında (Desktop, Documents, proje klasörleri vb.) tam serbest çalışır.
+- **Audit log:** Her `local_exec` çağrısı (yol/komut/zaman damgası) yerel bir log dosyasına da yazılır.
+- **Doğrulama:** CLAIM≠PROOF gereği, gerçek Windows ortamında canlı test (KK) olmadan "tamamlandı" denemez; System32'ye symlink/junction ile yönlendirme denemesinin gerçekten reddedildiğini doğrulayan negatif test zorunludur.
 
 ## 2. RunPod Maliyet Anayasası
 

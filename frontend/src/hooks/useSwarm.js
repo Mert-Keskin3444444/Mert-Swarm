@@ -37,7 +37,7 @@ export function useSwarm() {
       setTimeout(connect, e.code === WS_AUTH_CLOSE_CODE ? 10000 : 3000);
     };
     socket.onerror = () => socket.close();
-    socket.onmessage = (e) => {
+    socket.onmessage = async (e) => {
       const msg = JSON.parse(e.data);
       if (msg.type === "status_update")  setAgentStatus(msg.data);
       else if (msg.type === "stream_start") { setStreaming(true); setStreamBuffer(""); setLastError(null); }
@@ -47,6 +47,24 @@ export function useSwarm() {
       // backend/api/app.py), ama burada da streaming'i düşürmek "Yanıt
       // üretiliyor..."da kalıcı kilitlenmeye karşı ikinci bir güvence.
       else if (msg.type === "error") { setStreaming(false); setLastError(msg.message || "Bilinmeyen hata"); }
+      // Yerel Yürütme Köprüsü (Tam Otonom Mod, bkz. CLAUDE.md §1b): bu mesajı
+      // KENDİMİZ işlemeyiz — gerçek fs/terminal erişimi olan Electron ana
+      // sürecine (preload köprüsü üzerinden) devrederiz, sonucu aynı soketten
+      // geri göndeririz. window.swarm yoksa (tarayıcıda, masaüstü dışı
+      // çalıştırılıyorsa) backend'in sonsuza dek beklememesi için hemen
+      // "bu istemci yerel yürütme destekleMİyor" hatası döneriz.
+      else if (msg.type === "local_exec_request") {
+        const { id, ...request } = msg;
+        let result;
+        if (window.swarm?.localExec) {
+          result = await window.swarm.localExec(request);
+        } else {
+          result = { ok: false, error: "Bu istemci yerel yürütmeyi desteklemiyor (masaüstü uygulaması gerekir)." };
+        }
+        if (ws.current?.readyState === WebSocket.OPEN) {
+          ws.current.send(JSON.stringify({ type: "local_exec_result", id, ...result }));
+        }
+      }
     };
     ws.current = socket;
   }, []);
