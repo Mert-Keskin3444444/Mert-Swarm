@@ -59,21 +59,63 @@ npm run build || echo "[UYARI] UI build başarısız, devam ediliyor..."
 cd "$WORKSPACE"
 echo "    UI build hazır → $WORKSPACE/frontend/dist"
 
-# 4. vLLM başlat (arka planda)
+# 4. vLLM başlat (arka planda) — çıktısı kalıcı bir log dosyasına yönlendirilir
+#    (önceden hiçbir yere redirect edilmiyordu, bu yüzden sessiz çökmelerde
+#    kök neden incelenemiyordu) ve bir supervisor döngüsü ile sarmalanır:
+#    süreç crash ederse üstel backoff ile VLLM_MAX_RESTARTS'a kadar otomatik
+#    yeniden başlatılır. VLLM_PID burada supervisor döngüsünün PID'idir, gerçek
+#    vLLM sunucu süreci değil — durdur.sh bu yüzden supervisor'ı durdurmanın
+#    yanında gerçek süreci de `pkill -f` ile ayrıca temizler (bkz. durdur.sh).
 echo "[4/6] vLLM başlatılıyor (Qwen2.5-Coder-32B-AWQ)..."
-bash "$WORKSPACE/runpod/start_vllm_a40.sh" &
-VLLM_PID=$!
-echo "    vLLM PID: $VLLM_PID"
+RUNTIME_DIR="$WORKSPACE/.swarm_runtime"
+mkdir -p "$RUNTIME_DIR"
+VLLM_LOG="$RUNTIME_DIR/vllm.log"
+VLLM_MAX_RESTARTS="${VLLM_MAX_RESTARTS:-5}"
 
-# vLLM hazır olana kadar bekle (max 3 dk)
-echo "    vLLM hazır olana kadar bekleniyor..."
+vllm_supervisor() {
+  local attempt=0
+  local backoff=5
+  while [ "$attempt" -lt "$VLLM_MAX_RESTARTS" ]; do
+    attempt=$((attempt + 1))
+    echo "=== [vLLM supervisor] deneme $attempt/$VLLM_MAX_RESTARTS — $(date -Is) ===" >>"$VLLM_LOG"
+    bash "$WORKSPACE/runpod/start_vllm_a40.sh" >>"$VLLM_LOG" 2>&1
+    exit_code=$?
+    echo "=== [vLLM supervisor] süreç sonlandı (exit=$exit_code) — $(date -Is) ===" >>"$VLLM_LOG"
+    if [ "$attempt" -ge "$VLLM_MAX_RESTARTS" ]; then
+      echo "=== [vLLM supervisor] $VLLM_MAX_RESTARTS deneme tükendi, vazgeçiliyor ===" >>"$VLLM_LOG"
+      break
+    fi
+    echo "=== [vLLM supervisor] ${backoff}s sonra yeniden denenecek ===" >>"$VLLM_LOG"
+    sleep "$backoff"
+    backoff=$((backoff * 2))
+    if [ "$backoff" -gt 120 ]; then backoff=120; fi
+  done
+}
+vllm_supervisor &
+VLLM_PID=$!
+echo "    vLLM supervisor PID: $VLLM_PID (log: $VLLM_LOG)"
+
+# vLLM hazır olana kadar bekle (max 3 dk) — ya /health 200 döner, ya da
+# supervisor tüm denemeleri tüketip kendi sonlanır (artık ayırt edilebiliyor).
+echo "    vLLM hazır olana kadar bekleniyor (log: $VLLM_LOG)..."
+VLLM_READY=0
 for i in $(seq 1 36); do
   if curl -sf http://localhost:8000/health >/dev/null 2>&1; then
     echo "    ✓ vLLM hazır ($((i*5))s)"
+    VLLM_READY=1
+    break
+  fi
+  if ! kill -0 "$VLLM_PID" 2>/dev/null; then
+    echo "    ✗ vLLM supervisor sonlandı — tüm $VLLM_MAX_RESTARTS deneme tükenmiş olabilir."
+    echo "      Son loglar ($VLLM_LOG):"
+    tail -n 40 "$VLLM_LOG" || true
     break
   fi
   sleep 5
 done
+if [ "$VLLM_READY" != "1" ]; then
+  echo "    ⚠ vLLM 3 dakika içinde hazır olmadı. Backend yine de başlatılacak — $VLLM_LOG dosyasını kontrol et."
+fi
 
 # 4b. API anahtarı — /api/* + /ws artık anahtarsız erişimi reddediyor
 #     (güvenlik açığı kapatıldı). Zaten set edilmişse veya .env'de kayıtlıysa
