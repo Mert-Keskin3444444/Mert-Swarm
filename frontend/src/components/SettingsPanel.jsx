@@ -45,9 +45,11 @@ export default function SettingsPanel() {
           <span style={{ fontSize: 13, fontWeight: 600 }}>Backend API Key</span>
         </div>
         <span style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.5 }}>
-          RunPod pod'u açılışta bu anahtarı otomatik üretir (MERT_SWARM_API_KEY).
-          Backend'e bağlanabilmek için buraya yapıştır — aksi halde istekler
-          reddedilir (401/503).
+          Bu anahtar artık otomatik yönetiliyor: Auto-Wake ile pod ilk açıldığında
+          MertSwarm.exe kendisi üretir ve pod'a (MERT_SWARM_API_KEY) aktarır — elle
+          bir şey yapıştırman gerekmez. Buradaki alan sadece RunPod dışında, farklı
+          bir backend'e (ör. elle kurduğun bir sunucuya) bağlanmak istediğinde o
+          sunucunun kendi anahtarını girmen içindir.
         </span>
         <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11 }}>
           <span style={{ color: "var(--text-dim)" }}>Durum:</span>
@@ -65,7 +67,7 @@ export default function SettingsPanel() {
             value={value}
             onChange={e => setValue(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") handleSave(); }}
-            placeholder="Backend API Key yapıştır…"
+            placeholder="Sadece farklı bir backend kullanıyorsan gir…"
             style={{ flex: 1, background: "var(--bg-hover)", border: "1px solid var(--border)",
               color: "var(--text-main)", borderRadius: "var(--radius-sm)", padding: "8px 10px",
               fontSize: 12, fontFamily: "var(--font-mono)", outline: "none" }}
