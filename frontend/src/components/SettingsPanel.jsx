@@ -1,16 +1,33 @@
 import React, { useEffect, useState } from "react";
-import { KeyRound, Save } from "lucide-react";
+import { KeyRound, Save, ShieldAlert } from "lucide-react";
 
 export default function SettingsPanel() {
   const [configured, setConfigured] = useState(null); // null: yükleniyor, true/false: durum
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState(null); // { kind: "ok"|"error", text }
+  const [fullAutonomy, setFullAutonomy] = useState(true);
+  const [autonomyBusy, setAutonomyBusy] = useState(false);
 
   useEffect(() => {
     if (!window.swarm?.getConfig) return;
-    window.swarm.getConfig().then(cfg => setConfigured(!!cfg?.backendApiKey));
+    window.swarm.getConfig().then(cfg => {
+      setConfigured(!!cfg?.backendApiKey);
+      setFullAutonomy(cfg?.fullAutonomy !== false);
+    });
   }, []);
+
+  async function handleToggleAutonomy() {
+    if (!window.swarm?.saveSettings || autonomyBusy) return;
+    const next = !fullAutonomy;
+    setAutonomyBusy(true);
+    try {
+      const result = await window.swarm.saveSettings({ fullAutonomy: next });
+      if (result?.ok) setFullAutonomy(next);
+    } finally {
+      setAutonomyBusy(false);
+    }
+  }
 
   async function handleSave() {
     if (!value.trim() || !window.swarm?.saveSettings) return;
@@ -87,6 +104,29 @@ export default function SettingsPanel() {
             {status.text}
           </span>
         )}
+      </div>
+
+      <div style={{ maxWidth: 480, display: "flex", flexDirection: "column", gap: 10,
+        background: "var(--bg-panel)", border: "1px solid var(--border)",
+        borderRadius: "var(--radius)", padding: 16, marginTop: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <ShieldAlert size={14} color="var(--text-muted)" />
+          <span style={{ fontSize: 13, fontWeight: 600 }}>Tam Otonom Mod (Onaysız Çalış)</span>
+        </div>
+        <span style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.5 }}>
+          Açıkken ajanlar bu bilgisayarda dosya okuma/yazma/düzenleme/silme ve
+          terminal komutu çalıştırabilir — her işlem için tek tek onay
+          SORULMAZ. Tek sınır: Windows sistem dizini (C:\Windows, System32)
+          her zaman korumalıdır. Kapatırsan yerel yürütme köprüsü tamamen
+          devre dışı kalır.
+        </span>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: autonomyBusy ? "default" : "pointer" }}>
+          <input type="checkbox" checked={fullAutonomy} disabled={autonomyBusy}
+            onChange={handleToggleAutonomy} style={{ width: 16, height: 16 }} />
+          <span style={{ fontSize: 12, color: fullAutonomy ? "var(--green)" : "var(--text-muted)" }}>
+            {fullAutonomy ? "● Açık — onaysız çalışıyor" : "○ Kapalı — yerel yürütme devre dışı"}
+          </span>
+        </label>
       </div>
     </div>
   );
