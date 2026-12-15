@@ -177,15 +177,42 @@ async def browser_preview(
 
     console_logs: list[str] = []
     page_errors: list[str] = []
+    blocked_requests: list[str] = []
+
+    async def _guard_navigation(route):
+        """Her ağ isteğini (ana navigasyon + yönlendirmeler + alt kaynaklar)
+        _validate_url ile doğrular. Sadece ilk `url` kontrolü yeterli değil:
+        sayfa içi yönlendirme veya gömülü bir kaynak (ör. <img>) SSRF korumasını
+        atlatıp bulut metadata/iç ağa istek attırabilir, hatta sonucu ekran
+        görüntüsü/konsol çıktısı üzerinden sızdırabilir (KK bulgusu)."""
+        target = route.request.url
+        err = _validate_url(target)
+        if err:
+            blocked_requests.append(f"{target}: {err}")
+            await route.abort()
+        else:
+            await route.continue_()
 
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             try:
                 page = await browser.new_page()
+                await page.route("**/*", _guard_navigation)
                 page.on("console", lambda msg: console_logs.append(f"[{msg.type}] {msg.text}"))
                 page.on("pageerror", lambda exc: page_errors.append(str(exc)))
-                await page.goto(url, timeout=timeout * 1000)
+                try:
+                    await page.goto(url, timeout=timeout * 1000)
+                except Exception:
+                    if blocked_requests:
+                        # Ana navigasyon/yönlendirme SSRF korumasına takıldı — tarayıcı
+                        # hatası değil, beklenen blokaj. Ekran görüntüsü alınmaz.
+                        return ToolResult(
+                            False,
+                            f"Erişim reddedildi (SSRF koruması): {blocked_requests[0]}",
+                            403,
+                        )
+                    raise
                 for action in actions or []:
                     kind = action.get("type")
                     selector = action.get("selector")
@@ -207,8 +234,10 @@ async def browser_preview(
         "screenshot_base64": base64.b64encode(screenshot_bytes).decode("ascii"),
         "console": console_logs,
         "errors": page_errors,
+        "blocked_requests": blocked_requests,
     }
-    return ToolResult(not page_errors, json.dumps(report, ensure_ascii=False))
+    ok = not page_errors and not blocked_requests
+    return ToolResult(ok, json.dumps(report, ensure_ascii=False))
 
 
 def register_tools() -> None:

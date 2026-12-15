@@ -1,6 +1,8 @@
 """backend/tools/web_tools.py — SSRF koruması, HTTP/arama/fetch ve registry entegrasyonu testleri."""
 import builtins
 import socket
+import sys
+import types
 
 import httpx
 import pytest
@@ -229,6 +231,107 @@ async def test_browser_preview_missing_playwright(monkeypatch):
     result = await web_tools.browser_preview("https://example.com")
     assert not result.ok
     assert "playwright" in result.output.lower()
+
+
+class _FakeRoute:
+    def __init__(self, url: str):
+        self.request = types.SimpleNamespace(url=url)
+        self.aborted = False
+        self.continued = False
+
+    async def abort(self):
+        self.aborted = True
+
+    async def continue_(self):
+        self.continued = True
+
+
+def _install_fake_playwright(monkeypatch, *, redirect_target: str, screenshot_calls: list):
+    """Gerçek Chromium başlatmadan `browser_preview`'ün route-guard mantığını
+    test eder: page.goto() sırasında sayfanın `redirect_target`'a gittiğini
+    simüle edip kayıtlı guard handler'ını tetikler."""
+    captured = {}
+
+    class FakePage:
+        def __init__(self):
+            self._console_cb = None
+            self._error_cb = None
+
+        async def route(self, pattern, handler):
+            captured["handler"] = handler
+
+        def on(self, event, cb):
+            if event == "console":
+                self._console_cb = cb
+            elif event == "pageerror":
+                self._error_cb = cb
+
+        async def goto(self, url, timeout=None):
+            fake_route = _FakeRoute(redirect_target)
+            await captured["handler"](fake_route)
+            if fake_route.aborted:
+                raise RuntimeError("net::ERR_FAILED (guard aborted)")
+
+        async def click(self, *a, **k):
+            pass
+
+        async def fill(self, *a, **k):
+            pass
+
+        async def wait_for_timeout(self, *a, **k):
+            pass
+
+        async def screenshot(self, **k):
+            screenshot_calls.append(True)
+            return b"\x89PNG"
+
+    class FakeBrowser:
+        async def new_page(self):
+            return FakePage()
+
+        async def close(self):
+            pass
+
+    class FakeChromium:
+        async def launch(self, headless=True):
+            return FakeBrowser()
+
+    class FakePlaywrightContext:
+        chromium = FakeChromium()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    fake_module = types.SimpleNamespace(async_playwright=lambda: FakePlaywrightContext())
+    monkeypatch.setitem(sys.modules, "playwright.async_api", fake_module)
+
+
+@pytest.mark.asyncio
+async def test_browser_preview_blocks_ssrf_via_route_guard(monkeypatch):
+    """KK bulgusu: ilk URL doğrulaması yeterli değil — sayfa içi yönlendirme veya
+    gömülü bir kaynak bulut metadata/iç ağa istek attırabilir. `page.route` ile
+    kayıtlı guard, böyle bir isteği abort etmeli ve ekran görüntüsü alınmamalı."""
+    screenshot_calls: list = []
+    _install_fake_playwright(
+        monkeypatch, redirect_target="http://169.254.169.254/latest/meta-data/", screenshot_calls=screenshot_calls
+    )
+    result = await web_tools.browser_preview("https://example.com")
+    assert not result.ok
+    assert result.exit_code == 403
+    assert "SSRF" in result.output
+    assert screenshot_calls == []  # ekran görüntüsü hiç alınmadı
+
+
+@pytest.mark.asyncio
+async def test_browser_preview_allows_safe_navigation(monkeypatch):
+    screenshot_calls: list = []
+    _install_fake_playwright(monkeypatch, redirect_target="https://example.com/", screenshot_calls=screenshot_calls)
+    result = await web_tools.browser_preview("https://example.com")
+    assert result.ok
+    assert screenshot_calls == [True]
 
 
 # ── Registry entegrasyonu ───────────────────────────────────────────────────
