@@ -342,3 +342,83 @@ async def test_http_security_check_tls_failure(monkeypatch):
     result = await http_security_check("https://example-test.invalid")
     assert not result.ok
     assert "TLS kontrolü başarısız" in result.output
+
+
+# --- register_tools() / TOOL_REGISTRY entegrasyonu --------------------------
+#
+# backend/tools/registry.py (ve AgentDef.allowed_tool_roles) henüz bu dalın
+# üzerine kurulduğu main'de yok — git_tools/web_tools PR'larıyla birlikte
+# geliyor (bkz. Yönetici 2 notu: security_tools merge sırası onlardan sonra).
+# Bu testler o bağımlılık merge olup bu dal rebase edilene kadar zarifçe
+# atlanır (importorskip); sonrasında gerçek entegrasyon testleri olarak çalışır.
+
+
+def _skip_if_no_registry():
+    return pytest.importorskip("backend.tools.registry")
+
+
+def test_register_tools_adds_all_four():
+    registry = _skip_if_no_registry()
+    registry.unregister_all()
+    try:
+        security_tools.register_tools()
+        assert {
+            "secret_scan", "static_security_scan", "dependency_audit", "http_security_check",
+        } <= set(registry.TOOL_REGISTRY)
+    finally:
+        registry.unregister_all()
+
+
+def test_register_tools_read_only_scans_available_to_security_tools_roles():
+    registry = _skip_if_no_registry()
+    from backend.agents.roles import AGENTS, AgentRole
+
+    registry.unregister_all()
+    try:
+        security_tools.register_tools()
+        for role, defn in AGENTS.items():
+            names = {s["function"]["name"] for s in registry.tools_for_role(role)}
+            if "security_tools" in defn.allowed_tool_roles:
+                assert "secret_scan" in names
+                assert "static_security_scan" in names
+                assert "dependency_audit" in names
+            else:
+                assert role == AgentRole.RESEARCHER
+                assert "secret_scan" not in names
+    finally:
+        registry.unregister_all()
+
+
+def test_register_tools_restricts_http_security_check_to_full_access_roles():
+    registry = _skip_if_no_registry()
+    from backend.agents.roles import AgentRole
+
+    registry.unregister_all()
+    try:
+        security_tools.register_tools()
+        kk_names = {s["function"]["name"] for s in registry.tools_for_role(AgentRole.KK)}
+        pr_merge_names = {s["function"]["name"] for s in registry.tools_for_role(AgentRole.PR_MERGE)}
+        h3_names = {s["function"]["name"] for s in registry.tools_for_role(AgentRole.H3)}
+
+        assert "http_security_check" not in kk_names
+        assert "http_security_check" not in pr_merge_names
+        assert "http_security_check" in h3_names
+    finally:
+        registry.unregister_all()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_tool_call_denies_kk_http_security_check():
+    registry = _skip_if_no_registry()
+    from backend.agents.roles import AgentRole
+
+    registry.unregister_all()
+    try:
+        security_tools.register_tools()
+        result = await registry.dispatch_tool_call(
+            AgentRole.KK, "http_security_check", {"url": "https://example.com"},
+        )
+        assert not result.ok
+        assert result.exit_code == 403
+    finally:
+        registry.unregister_all()

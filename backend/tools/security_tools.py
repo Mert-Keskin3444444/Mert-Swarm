@@ -315,3 +315,107 @@ async def http_security_check(url: str, timeout: float = 10.0) -> ToolResult:
             lines.append(f"TLS kontrolü başarısız: {e}")
 
     return ToolResult(ok, "\n".join(lines))
+
+
+def register_tools() -> None:
+    """Tüm security_tools fonksiyonlarını merkezi registry'ye kaydeder.
+
+    Rol matrisi (bkz. backend/agents/roles.py AgentDef.allowed_tool_roles ve
+    backend/tools/web_tools.py'deki aynı desen):
+    secret_scan/static_security_scan/dependency_audit salt-okunur statik/
+    bağımlılık analizidir, dış sistemi etkilemez — "security_tools" modülüne
+    erişimi olan HER rol kullanabilir (RESEARCHER hariç, modül matrisinde yok).
+    http_security_check ise dışa canlı ağ isteği attığı için (http_request'teki
+    gibi) sadece "tam" erişimli rollere açılır: H1-H4 (kodcular) + GM/Y1/Y2/
+    Koordinatör (denetim). KK, PR_MERGE ve Hata Ayıklayıcı için bu araç yok —
+    onlar secret_scan/static_security_scan/dependency_audit ile sınırlı kalır.
+    """
+    from backend.agents.roles import AGENTS, AgentRole
+    from backend.tools.registry import ToolSpec, register
+
+    read_only_roles = frozenset(
+        role for role, defn in AGENTS.items() if "security_tools" in defn.allowed_tool_roles
+    )
+    full_access_roles = frozenset({
+        AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4,
+        AgentRole.GM, AgentRole.Y1, AgentRole.Y2, AgentRole.COORDINATOR,
+    }) & read_only_roles
+
+    register(ToolSpec(
+        name="secret_scan",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "secret_scan",
+                "description": "Kodda unutulmuş API key/token/PAT/private-key sızıntısı taraması yapar.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "worktree_root'a göre göreli dosya/dizin yolu."},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        handler=secret_scan,
+        allowed_roles=read_only_roles,
+        requires_worktree=True,
+    ))
+    register(ToolSpec(
+        name="static_security_scan",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "static_security_scan",
+                "description": (
+                    "ruff S-kuralları + bandit + semgrep (kurulu olanlar) ile statik güvenlik "
+                    "taraması yapar; sonuç önem derecesine göre değerlendirilir."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "worktree_root'a göre göreli dosya/dizin yolu."},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        handler=static_security_scan,
+        allowed_roles=read_only_roles,
+        requires_worktree=True,
+    ))
+    register(ToolSpec(
+        name="dependency_audit",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "dependency_audit",
+                "description": "pip-audit ve npm audit (varsa) ile bağımlılık zafiyet taraması yapar.",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        handler=dependency_audit,
+        allowed_roles=read_only_roles,
+        requires_worktree=True,
+    ))
+    register(ToolSpec(
+        name="http_security_check",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "http_security_check",
+                "description": (
+                    "TEK bir URL için salt-okunur HTTP güvenlik başlığı + TLS kontrolü yapar "
+                    "(yalnızca kullanıcının kendi yetkili sunucusu/URL'i için)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                    "required": ["url"],
+                },
+            },
+        },
+        handler=http_security_check,
+        allowed_roles=full_access_roles,
+        requires_worktree=False,
+    ))
