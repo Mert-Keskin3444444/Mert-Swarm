@@ -9,31 +9,34 @@ const GROUPS = [
 
 export default function RightPanel({ agentStatus }) {
   return (
-    <aside style={{ width:240, minWidth:240, background:"var(--bg-panel)",
+    <aside style={{ width:250, minWidth:250, background:"var(--bg-panel)",
       borderLeft:"1px solid var(--border)", display:"flex", flexDirection:"column",
-      padding:"12px 10px", gap:12, overflowY:"auto" }}>
-      <div style={{ display:"flex", justifyContent:"space-between", paddingBottom:8,
+      padding:"14px 12px", gap:14, overflowY:"auto" }}>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", paddingBottom:10,
         borderBottom:"1px solid var(--border)" }}>
-        <span style={{ fontWeight:700, fontSize:13 }}>12 Ajan</span>
-        <span style={{ fontSize:11, color:"var(--text-dim)" }}>Canlı Takip</span>
+        <span style={{ fontWeight:800, fontSize:14, letterSpacing:"-0.2px" }}>12 Ajan</span>
+        <span style={{ fontSize:10, color:"var(--text-dim)", background:"var(--bg-hover)",
+          padding:"2px 8px", borderRadius:10, fontWeight:600, letterSpacing:"0.3px" }}>CANLI</span>
       </div>
       {GROUPS.map(({ key, label, dot }) => {
         const agents = agentStatus[key] || [];
         return (
-          <div key={key} style={{ display:"flex", flexDirection:"column", gap:4 }}>
-            <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:2 }}>
-              <span style={{ width:7, height:7, borderRadius:"50%", background:dot, flexShrink:0 }}/>
-              <span style={{ fontSize:11, color:"var(--text-muted)", fontWeight:600, flex:1,
+          <div key={key} style={{ display:"flex", flexDirection:"column", gap:5 }}>
+            <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:1 }}>
+              <span style={{ width:7, height:7, borderRadius:"50%", background:dot, flexShrink:0,
+                boxShadow:`0 0 6px ${dot}` }}/>
+              <span style={{ fontSize:11, color:"var(--text-muted)", fontWeight:700, flex:1,
                 textTransform:"uppercase", letterSpacing:"0.5px" }}>{label}</span>
               <span style={{ fontSize:11, color:"var(--text-dim)", background:"var(--bg-hover)",
-                borderRadius:10, padding:"0 6px" }}>{agents.length}</span>
+                borderRadius:10, padding:"0 7px", fontWeight:600 }}>{agents.length}</span>
             </div>
             {agents.length === 0
               ? <div style={{ fontSize:11, color:"var(--text-dim)", paddingLeft:14 }}>—</div>
               : agents.map(a => (
                 <div key={a.role} style={{ background:"var(--bg-hover)", borderRadius:"var(--radius-sm)",
-                  padding:"5px 8px", display:"flex", flexDirection:"column", gap:2 }}>
-                  <div style={{ fontSize:12, fontWeight:500 }}>{a.display_name}</div>
+                  padding:"7px 10px", display:"flex", flexDirection:"column", gap:3,
+                  border:"1px solid transparent", transition:"border-color 0.15s var(--ease)" }}>
+                  <div style={{ fontSize:12, fontWeight:600 }}>{a.display_name}</div>
                   {a.task && <div style={{ fontSize:11, color:"var(--text-muted)",
                     fontFamily:"var(--font-mono)" }} title={a.task}>
                     {a.task.length > 32 ? a.task.slice(0,32)+"…" : a.task}

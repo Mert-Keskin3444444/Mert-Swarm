@@ -55,26 +55,36 @@ export default function LeftPanel({ onNav, activeId }) {
     <aside style={{ width:220, minWidth:220, background:"var(--bg-panel)",
       borderRight:"1px solid var(--border)", display:"flex", flexDirection:"column",
       padding:"12px 8px", gap:4, userSelect:"none" }}>
-      <div style={{ display:"flex", alignItems:"center", gap:8, padding:"8px 10px 16px",
-        borderBottom:"1px solid var(--border)", marginBottom:8 }}>
-        <span style={{ fontSize:20 }}>⚡</span>
-        <span style={{ fontWeight:700, fontSize:15, letterSpacing:"-0.3px" }}>Mert Swarm</span>
+      <div style={{ display:"flex", alignItems:"center", gap:10, padding:"6px 10px 18px",
+        borderBottom:"1px solid var(--border)", marginBottom:10 }}>
+        <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
+          width:30, height:30, borderRadius:"var(--radius-sm)",
+          background:"linear-gradient(135deg, var(--accent-soft), var(--accent))" }}>
+          <span style={{ fontSize:16 }}>⚡</span>
+        </div>
+        <span style={{ fontWeight:800, fontSize:15, letterSpacing:"-0.3px" }}>Mert Swarm</span>
       </div>
       <nav style={{ display:"flex", flexDirection:"column", gap:2, flex:1 }}>
-        {NAV.map(({ icon: Icon, label, id, disabled }) => (
-          <button key={id} onClick={() => !disabled && onNav(id)} disabled={disabled}
-            title={disabled ? "Yakında" : undefined} style={{
-            display:"flex", alignItems:"center", gap:8, padding:"8px 10px",
-            borderRadius:"var(--radius-sm)", border:"none",
-            background: activeId === id ? "var(--bg-hover)" : "transparent",
-            color: disabled ? "var(--text-dim)" : (activeId === id ? "var(--text-main)" : "var(--text-muted)"),
-            cursor: disabled ? "default" : "pointer", fontSize:13, textAlign:"left", width:"100%",
-            opacity: disabled ? 0.55 : 1,
-          }}>
-            <Icon size={16} /><span style={{ flex:1 }}>{label}</span>
-            {disabled && <Lock size={12} />}
-          </button>
-        ))}
+        {NAV.map(({ icon: Icon, label, id, disabled }) => {
+          const active = activeId === id;
+          return (
+            <button key={id} onClick={() => !disabled && onNav(id)} disabled={disabled}
+              title={disabled ? "Yakında" : undefined} style={{
+              position:"relative", display:"flex", alignItems:"center", gap:9, padding:"9px 10px",
+              borderRadius:"var(--radius-sm)", border:"none",
+              background: active ? "var(--bg-hover)" : "transparent",
+              color: disabled ? "var(--text-dim)" : (active ? "var(--text-main)" : "var(--text-muted)"),
+              cursor: disabled ? "default" : "pointer", fontSize:13, fontWeight: active ? 600 : 500,
+              textAlign:"left", width:"100%", opacity: disabled ? 0.55 : 1,
+              transition:"background 0.15s var(--ease), color 0.15s var(--ease)",
+            }}>
+              {active && <span style={{ position:"absolute", left:0, top:"20%", bottom:"20%",
+                width:3, borderRadius:2, background:"var(--accent)" }} />}
+              <Icon size={16} /><span style={{ flex:1 }}>{label}</span>
+              {disabled && <Lock size={12} />}
+            </button>
+          );
+        })}
       </nav>
       <div style={{ display:"flex", flexDirection:"column", gap:4, marginTop:"auto" }}>
         <button onClick={handleSaveToPc} disabled={syncing} title="Projeyi yerel bir klasöre indir" style={{
@@ -82,8 +92,10 @@ export default function LeftPanel({ onNav, activeId }) {
           borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
           background:"transparent", color:"var(--text-muted)",
           cursor: syncing ? "default" : "pointer", fontSize:13, textAlign:"left", width:"100%",
-          opacity: syncing ? 0.6 : 1,
-        }}>
+          opacity: syncing ? 0.6 : 1, transition:"background 0.15s var(--ease)",
+        }}
+        onMouseEnter={e => !syncing && (e.currentTarget.style.background = "var(--bg-hover)")}
+        onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
           <Download size={16} /><span style={{ flex:1 }}>📥 Projeyi PC'ye Kaydet</span>
         </button>
         <button onClick={handleOpenFolder} title="Son kaydedilen yerel klasörü aç" style={{
@@ -91,7 +103,10 @@ export default function LeftPanel({ onNav, activeId }) {
           borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
           background:"transparent", color:"var(--text-muted)",
           cursor:"pointer", fontSize:13, textAlign:"left", width:"100%",
-        }}>
+          transition:"background 0.15s var(--ease)",
+        }}
+        onMouseEnter={e => (e.currentTarget.style.background = "var(--bg-hover)")}
+        onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
           <FolderOpen size={16} /><span style={{ flex:1 }}>📂 Klasörü Aç</span>
         </button>
         {syncStatus && (
@@ -103,11 +118,13 @@ export default function LeftPanel({ onNav, activeId }) {
         )}
       </div>
       <div style={{ background:"var(--bg-deep)", border:"1px solid var(--border)",
-        borderRadius:"var(--radius-sm)", padding:"8px 10px",
-        display:"flex", flexDirection:"column", gap:4 }}>
-        <div style={{ display:"flex", justifyContent:"space-between" }}>
-          <span style={{ fontSize:12, color:"var(--text-muted)", fontWeight:600 }}>RunPod A40</span>
-          <span style={{ fontSize:11, color:"var(--green)" }}>● Çalışıyor</span>
+        borderRadius:"var(--radius)", padding:"10px 12px",
+        display:"flex", flexDirection:"column", gap:6, boxShadow:"var(--shadow-sm)" }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+          <span style={{ fontSize:12, color:"var(--text-muted)", fontWeight:700 }}>RunPod A40</span>
+          <span style={{ display:"flex", alignItems:"center", gap:4, fontSize:11, color:"var(--green)" }}>
+            <span style={{ width:6, height:6, borderRadius:"50%", background:"var(--green)" }} />Çalışıyor
+          </span>
         </div>
         <div style={{ display:"flex", justifyContent:"space-between" }}>
           <span style={{ fontSize:11, color:"var(--text-dim)" }}>$0.59/saat</span>
