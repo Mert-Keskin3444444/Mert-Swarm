@@ -15,6 +15,10 @@ from backend.api import models as models_module
 API_KEY = "gizli-anahtar"
 
 
+async def _noop_vllm_watcher() -> None:
+    return None
+
+
 @pytest.fixture(autouse=True)
 def _api_key(monkeypatch):
     monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", API_KEY)
@@ -40,6 +44,12 @@ def test_list_models_requires_api_key():
 def test_list_models_returns_catalog_and_active_model(monkeypatch):
     monkeypatch.setattr(models_module.vllm_manager, "is_downloaded", lambda repo: False)
     monkeypatch.setattr(models_module, "_disk_free_gb", lambda: 123.4)
+    # Gerçek _vllm_readiness_watcher boşa çıkarılır, yoksa localhost:8000'e
+    # bağlanamayan gerçek yoklayıcı arka planda _vllm_ready'i False'a çekip
+    # az aşağıda ayarladığımız True değerini ezebilir (bkz. test_app.py'deki
+    # aynı desen — CI'da ara sıra gözlenen flaky "vllmReady is True" hatasının
+    # kök nedeni buydu).
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
     with TestClient(app_module.app) as client:
         monkeypatch.setattr(app_module, "_vllm_ready", True)
         resp = client.get("/api/models", headers=_headers())
@@ -82,6 +92,7 @@ def test_switch_model_success_updates_active_model_and_engine(monkeypatch):
     monkeypatch.setattr(models_module.vllm_manager, "switch_model", mock_switch)
     mock_engine = MagicMock()
     mock_engine.close = AsyncMock()
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
     with TestClient(app_module.app) as client:
         monkeypatch.setattr(app_module, "engine", mock_engine)
         monkeypatch.setattr(app_module, "_vllm_ready", True)
