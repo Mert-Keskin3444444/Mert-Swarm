@@ -1,0 +1,91 @@
+"""sync_tools.py unit testleri — yerel klasör köprüsünün RunPod tarafı."""
+import base64
+from pathlib import Path
+
+import pytest
+
+from backend.tools.sync_tools import (
+    MAX_FILE_BYTES,
+    list_project_files,
+    read_project_file_b64,
+)
+
+
+@pytest.fixture
+def tmp_project(tmp_path: Path) -> str:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("print('merhaba')\n")
+    (tmp_path / "README.md").write_text("# Proje\n")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "pkg.js").write_text("module.exports = {};\n")
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "icon.bin").write_bytes(b"\x00\x01\x02\xff")
+    return str(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_list_project_files_excludes_git_and_node_modules(tmp_project):
+    result = await list_project_files(tmp_project)
+    assert result.ok
+    files = result.output.split("\n")
+    assert "README.md" in files
+    assert str(Path("src", "main.py")) in files
+    assert not any(".git" in f for f in files)
+    assert not any("node_modules" in f for f in files)
+
+
+@pytest.mark.asyncio
+async def test_list_project_files_missing_root(tmp_path):
+    result = await list_project_files(str(tmp_path / "does-not-exist"))
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_read_project_file_b64_roundtrip_text(tmp_project):
+    result = await read_project_file_b64("README.md", tmp_project)
+    assert result.ok
+    assert base64.b64decode(result.output) == b"# Proje\n"
+
+
+@pytest.mark.asyncio
+async def test_read_project_file_b64_roundtrip_binary(tmp_project):
+    result = await read_project_file_b64(str(Path("frontend", "icon.bin")), tmp_project)
+    assert result.ok
+    assert base64.b64decode(result.output) == b"\x00\x01\x02\xff"
+
+
+@pytest.mark.asyncio
+async def test_read_project_file_b64_path_traversal_rejected(tmp_project):
+    result = await read_project_file_b64("../../etc/passwd", tmp_project)
+    assert not result.ok
+    assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_read_project_file_b64_sibling_dir_prefix_bypass(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    sibling = tmp_path / "work-evil"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("gizli")
+    result = await read_project_file_b64(f"../{sibling.name}/secret.txt", str(root))
+    assert not result.ok
+    assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_read_project_file_b64_not_found(tmp_project):
+    result = await read_project_file_b64("nope.txt", tmp_project)
+    assert not result.ok
+    assert result.exit_code == 404
+
+
+@pytest.mark.asyncio
+async def test_read_project_file_b64_too_large_rejected(tmp_project):
+    big = Path(tmp_project, "big.bin")
+    big.write_bytes(b"0" * (MAX_FILE_BYTES + 1))
+    result = await read_project_file_b64("big.bin", tmp_project)
+    assert not result.ok
+    assert result.exit_code == 413
