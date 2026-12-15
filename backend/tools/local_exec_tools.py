@@ -36,6 +36,7 @@ _AUDIT_LOG = Path(
 ) / ".swarm_runtime" / "local_exec_audit.log"
 
 _sender: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+_has_client: Callable[[], bool] | None = None
 _pending: dict[str, asyncio.Future] = {}
 
 
@@ -43,6 +44,35 @@ def set_sender(sender: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
     """app.py lifespan'ında, WS'ye yayın yapan `broadcast()` ile çağrılır."""
     global _sender
     _sender = sender
+
+
+def set_client_checker(checker: Callable[[], bool] | None) -> None:
+    """app.py lifespan'ında, en az bir `/ws` istemcisi bağlı mı diye bakan bir
+    fonksiyonla çağrılır (ör. `lambda: bool(_ws_clients)`).
+
+    `broadcast()` bağlı istemci yoksa sessizce hiçbir şey yapmaz (status_update
+    yayınları için doğru davranış) — ama local_exec için YANLIŞ: istemci hiç
+    bağlı değilken bir istek gönderip `LOCAL_EXEC_TIMEOUT` (120sn) boyunca
+    yanıt beklemek, kullanıcıya/ajana gereksiz uzun bir blokaj olarak yansır.
+    Bu kontrol, `_sender is None` kontrolünün yakalayamadığı (lifespan'da
+    `set_sender` HER ZAMAN çağrılır, bağlı istemci olsun olmasın) o boşluğu
+    kapatır — istemci yoksa hemen başarısız olunur.
+    """
+    global _has_client
+    _has_client = checker
+
+
+def cancel_all_pending(reason: str = "Masaüstü istemci bağlantısı kesildi.") -> int:
+    """`/ws` bağlantısı koparsa (app.py'nin websocket_endpoint `finally` bloğu)
+    çağrılır: hâlâ bekleyen tüm local_exec isteklerini hemen başarısız kılar,
+    böylece `LOCAL_EXEC_TIMEOUT` (120sn) dolana kadar beklenmez. Döndürülen
+    sayı, iptal edilen bekleyen istek sayısıdır (testte doğrulanır)."""
+    cancelled = 0
+    for future in list(_pending.values()):
+        if not future.done():
+            future.set_result({"ok": False, "error": reason})
+            cancelled += 1
+    return cancelled
 
 
 def resolve_result(message: dict[str, Any]) -> bool:
@@ -69,7 +99,7 @@ def _audit(role: str, op: str, detail: str, ok: bool) -> None:
 
 
 async def _send_and_wait(op: str, role: str, detail: str, **fields: Any) -> ToolResult:
-    if _sender is None:
+    if _sender is None or (_has_client is not None and not _has_client()):
         return ToolResult(False, "local_exec kanalı hazır değil (masaüstü istemci bağlı değil).", 503)
     req_id = str(uuid.uuid4())
     future: asyncio.Future = asyncio.get_running_loop().create_future()

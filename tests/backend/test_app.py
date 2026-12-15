@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend.api import app as app_module
 from backend.api import auth as auth_module
+from backend.tools import local_exec_tools
 
 
 async def _noop_idle_watcher() -> None:
@@ -34,6 +35,30 @@ async def test_lifespan_registers_tools_and_wires_engine_into_swarm_tools():
             mock_register_all.assert_called_once()
             mock_set_engine.assert_called_once_with(mock_engine)
             assert app_module.engine is mock_engine
+
+
+@pytest.mark.asyncio
+async def test_lifespan_wires_local_exec_client_checker_to_ws_clients(monkeypatch):
+    """KK'nin sorduğu senaryo: masaüstü istemci hiç bağlı değilken/koparsa
+    local_exec bir cevap için LOCAL_EXEC_TIMEOUT (120sn) beklememeli — lifespan,
+    `_ws_clients` listesine bakan bir client-checker'ı local_exec_tools'a
+    bağlamalı, böylece istemci yokken istek anında (503 ile) başarısız olur."""
+    mock_engine = MagicMock()
+    mock_engine.close = AsyncMock()
+    monkeypatch.setattr(local_exec_tools, "set_client_checker", MagicMock(wraps=local_exec_tools.set_client_checker))
+
+    with patch("backend.api.app.init_db", new=AsyncMock()), \
+         patch("backend.api.app.SwarmEngine", return_value=mock_engine), \
+         patch("backend.api.app.register_all_tools"), \
+         patch("backend.api.app.idle_watcher", new=_noop_idle_watcher), \
+         patch("backend.api.app._vllm_readiness_watcher", new=_noop_vllm_watcher):
+        async with app_module.lifespan(app_module.app):
+            local_exec_tools.set_client_checker.assert_called_once()
+            assert app_module._ws_clients == []
+
+            result = await local_exec_tools.local_fs_read("C:\\x.txt", role="h1")
+            assert not result.ok
+            assert result.exit_code == 503  # 120sn timeout değil, anında reddedildi
 
 
 # ── vLLM soğuk başlangıcı: FastAPI onu beklemeden açılır, /health durumu
@@ -321,6 +346,26 @@ def test_websocket_auth_uses_shared_check_api_key(monkeypatch):
     with client.websocket_connect("/ws?api_key=gizli-anahtar"):
         pass
     assert calls == ["gizli-anahtar"]
+
+
+def test_websocket_disconnect_triggers_local_exec_cancel_when_last_client(monkeypatch):
+    """KK'nin sorduğu senaryo: masaüstü istemci bir local_exec isteği gönderildikten
+    SONRA, yanıt vermeden kopar. `websocket_endpoint`'in `finally` bloğu, son
+    istemci de ayrılınca `cancel_all_pending()`'i çağırmalı — böylece bekleyen
+    istekler LOCAL_EXEC_TIMEOUT (120sn) yerine bağlantı koptuğu anda başarısız
+    olur."""
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    cancel_calls = []
+    monkeypatch.setattr(
+        local_exec_tools, "cancel_all_pending",
+        lambda *a, **kw: cancel_calls.append(True) or 0,
+    )
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar"):
+        pass  # bağlanır, context'ten çıkınca kopar (tek istemci)
+
+    assert cancel_calls == [True]
+    assert not app_module._ws_clients
 
 
 # ── dispatch() zaman aşımı/delegasyon döngüsü → temiz HTTP/WS hatası ───────

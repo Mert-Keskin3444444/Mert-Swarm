@@ -11,10 +11,12 @@ from backend.tools import local_exec_tools, registry
 def _clean_state():
     registry.unregister_all()
     local_exec_tools.set_sender(None)
+    local_exec_tools.set_client_checker(None)
     local_exec_tools._pending.clear()
     yield
     registry.unregister_all()
     local_exec_tools.set_sender(None)
+    local_exec_tools.set_client_checker(None)
     local_exec_tools._pending.clear()
 
 
@@ -92,6 +94,67 @@ async def test_local_exec_times_out_when_no_result_arrives(monkeypatch):
     assert result.exit_code == 504
     # Zaman aşımından sonra bekleyen future temizlenmiş olmalı (sızıntı yok).
     assert not local_exec_tools._pending
+
+
+@pytest.mark.asyncio
+async def test_local_exec_fails_fast_when_no_client_connected():
+    """`_sender` lifespan'da HER ZAMAN set edilir (bağlı istemci olsun olmasın) —
+    `set_client_checker` olmadan bu durum LOCAL_EXEC_TIMEOUT dolana kadar fark
+    edilmezdi. Burada istemci bağlı değilken anında (timeout beklemeden) 503
+    dönmesi doğrulanıyor."""
+    sent: list[dict] = []
+
+    async def fake_sender(message: dict) -> None:
+        sent.append(message)  # broadcast() 0 istemciye "gönderir", hiçbir yanıt gelmez
+
+    local_exec_tools.set_sender(fake_sender)
+    local_exec_tools.set_client_checker(lambda: False)
+
+    result = await local_exec_tools.local_fs_read("C:\\x.txt", role="h1")
+
+    assert not result.ok
+    assert result.exit_code == 503
+    assert not sent  # istek hiç gönderilmedi, zaman aşımı beklenmedi
+    assert not local_exec_tools._pending
+
+
+@pytest.mark.asyncio
+async def test_local_exec_proceeds_when_client_checker_says_connected():
+    async def fake_sender(message: dict) -> None:
+        local_exec_tools.resolve_result({"id": message["id"], "ok": True, "data": {}})
+
+    local_exec_tools.set_sender(fake_sender)
+    local_exec_tools.set_client_checker(lambda: True)
+
+    result = await local_exec_tools.local_fs_read("C:\\x.txt", role="h1")
+    assert result.ok
+
+
+@pytest.mark.asyncio
+async def test_cancel_all_pending_resolves_futures_immediately_as_failure():
+    """app.py'nin `/ws` finally bloğu, son istemci de koparsa bunu çağırır —
+    bekleyen istekler LOCAL_EXEC_TIMEOUT (120sn) yerine hemen başarısız olmalı."""
+    async def fake_sender(_message: dict) -> None:
+        pass  # istemci hiç yanıt vermiyor (bağlantı koptu)
+
+    local_exec_tools.set_sender(fake_sender)
+
+    import asyncio
+    task = asyncio.ensure_future(local_exec_tools.local_run_command("dir", role="h1"))
+    await asyncio.sleep(0)  # task'ın _send_and_wait içinde future'ı kaydetmesine izin ver
+
+    assert len(local_exec_tools._pending) == 1
+    cancelled = local_exec_tools.cancel_all_pending("Masaüstü istemci bağlantısı kesildi.")
+    assert cancelled == 1
+
+    result = await task
+    assert not result.ok
+    assert "bağlantısı kesildi" in result.output
+    assert not local_exec_tools._pending
+
+
+def test_cancel_all_pending_returns_zero_when_nothing_pending():
+    assert local_exec_tools.cancel_all_pending() == 0
 
 
 def test_resolve_result_unknown_id_returns_false():

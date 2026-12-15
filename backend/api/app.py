@@ -159,6 +159,7 @@ async def lifespan(app: FastAPI):
     engine = SwarmEngine(LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)
     swarm_tools.set_engine(engine)
     local_exec_tools.set_sender(broadcast)
+    local_exec_tools.set_client_checker(lambda: bool(_ws_clients))
     asyncio.create_task(idle_watcher())
     watcher_task = asyncio.create_task(_vllm_readiness_watcher())
     _profile_log("backend (FastAPI) hazır — UI erişilebilir olmalı (vLLM hâlâ ayrı yükleniyor olabilir)")
@@ -386,6 +387,10 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
     finally:
         if websocket in _ws_clients:
             _ws_clients.remove(websocket)
+        if not _ws_clients:
+            # Hiç masaüstü istemci kalmadıysa, bekleyen local_exec istekleri
+            # LOCAL_EXEC_TIMEOUT (120sn) dolana kadar değil, hemen başarısız olsun.
+            local_exec_tools.cancel_all_pending()
 
 
 # ── React UI catch-all (SPA) ──────────────────────────────────────────────
