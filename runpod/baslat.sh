@@ -16,10 +16,22 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "  Mert Swarm Desktop — Başlatılıyor"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
+# 0. Dev araçları (idempotent, kalıcı /workspace/tools) — uv/pytest/ruff/mypy,
+#    Node/npm/pnpm/TypeScript/Vite, git, gh CLI, ripgrep, jq, sqlite3, ffmpeg, build-essential/cmake
+echo "[0/6] Geliştirme araçları kontrol ediliyor..."
+if [ -f "$WORKSPACE/runpod/tools_kurulum.sh" ]; then
+  bash "$WORKSPACE/runpod/tools_kurulum.sh"
+elif [ -d "$WORKSPACE/.git" ]; then
+  : # repo henüz klonlanmadıysa script de yok; ilk klon sonrası bir sonraki çalıştırmada devreye girer
+fi
+export PATH="/workspace/tools/uv:$HOME/.local/bin:$PATH"
+
 # 1. Repo — clone veya pull
 if [ ! -d "$WORKSPACE/.git" ]; then
   echo "[1/6] Repo klonlanıyor..."
   git clone "$REPO_URL" "$WORKSPACE"
+  # İlk klondan hemen sonra araçları da kur (bir önceki adımda script henüz yoktu)
+  [ -f "$WORKSPACE/runpod/tools_kurulum.sh" ] && bash "$WORKSPACE/runpod/tools_kurulum.sh"
 else
   echo "[1/6] Repo güncelleniyor (git pull)..."
   git -C "$WORKSPACE" pull --rebase --autostash
