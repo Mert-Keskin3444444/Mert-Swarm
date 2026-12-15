@@ -230,6 +230,12 @@ class LLMClient:
             timeout=300.0,
         )
 
+    def set_model(self, model: str) -> None:
+        """Aktif model değişince (bkz. backend/api/models.py) sonraki tüm
+        chat/stream isteklerinin "model" alanını günceller — vLLM
+        `--served-model-name` ile birebir eşleşmeli, yoksa 404 verir."""
+        self.model = model
+
     async def chat(
         self,
         messages: list[dict],
@@ -519,6 +525,12 @@ class SwarmEngine:
     async def reset_all_agents(self) -> None:
         """Tüm ajanların RAM geçmişini temizler (ör. masaüstü "yeni sohbet" eylemi)."""
         await asyncio.gather(*(runner.reset_history() for runner in self.agents.values()))
+
+    def set_active_model(self, model: str) -> None:
+        """Model-switch sonrası (bkz. backend/api/models.py) paylaşılan
+        LLMClient'in "model" alanını günceller — tüm ajanlar tek bir
+        LLMClient örneğini paylaştığı için bu tek çağrı yeterli."""
+        self.llm.set_model(model)
 
     async def dispatch(self, role: AgentRole, prompt: str) -> str:
         """Görevi ilgili ajana gönderir.
