@@ -4,6 +4,7 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
 
 import httpx
 
@@ -21,6 +22,26 @@ MAX_TOOL_ITERATIONS = 8
 # Kod yazan ajanların (H1-H4) izole git worktree'lerinin bulunduğu kök dizin.
 # RunPod'da kalıcı volume altında, her ajan sadece kendi alt dizinine kilitlenir.
 WORKTREES_BASE = os.getenv("MERT_SWARM_WORKTREES_BASE", "/workspace/worktrees")
+
+# `delegate_to_agent` (swarm_tools) ile `SwarmEngine.dispatch()` içine girilen
+# aktif delegasyon zinciri. AgentRunner.run_task kendi içindeki tool-calling
+# döngüsünde her şeyi `self._lock` (reentrant OLMAYAN bir asyncio.Lock) ile
+# sarıyor; A ajanı B'ye devredip B de (hâlâ A'nın kilidi tutulu haldeyken) A'ya
+# geri devrederse A.run_task kendi kilidini beklerken sonsuza kadar kilitlenir.
+# Bu ContextVar aynı await zincirinde (aynı asyncio Task) taşındığı için
+# dispatch() bir rolü zincirde zaten aktifken tekrar görürse döngüyü hemen
+# reddeder — kilitlenmeye hiç girmeden.
+_delegation_chain: ContextVar[tuple[AgentRole, ...]] = ContextVar(
+    "_delegation_chain", default=()
+)
+
+# dispatch() için üst seviye zaman aşımı (saniye) — döngü tespiti kapsamayan
+# diğer olası takılmalara karşı son çare koruması.
+DISPATCH_TIMEOUT = float(os.getenv("MERT_SWARM_DISPATCH_TIMEOUT", "180"))
+
+
+class DelegationCycleError(Exception):
+    """delegate_to_agent zaten aktif olan bir role devretmeye çalışıldığında fırlatılır."""
 
 
 def worktree_root_for(role: AgentRole) -> str | None:
@@ -212,10 +233,23 @@ class SwarmEngine:
         }
 
     async def dispatch(self, role: AgentRole, prompt: str) -> str:
-        """Görevi ilgili ajana gönder."""
-        task_id = await create_task(role.value, prompt[:80], {"prompt": prompt})
-        runner = self.agents[role]
-        return await runner.run_task(task_id, prompt)
+        """Görevi ilgili ajana gönderir.
+
+        `delegate_to_agent` ile tetiklenen iç içe devirlerde döngü (A->B->A)
+        tespit edilirse hemen reddedilir (kilitlenme yerine) ve her çağrı
+        `DISPATCH_TIMEOUT` ile sınırlıdır (ör. beklenmeyen/farklı bir takılma).
+        """
+        chain = _delegation_chain.get()
+        if role in chain:
+            path = " -> ".join(r.value for r in (*chain, role))
+            raise DelegationCycleError(f"Delegasyon döngüsü tespit edildi: {path}")
+        token = _delegation_chain.set((*chain, role))
+        try:
+            task_id = await create_task(role.value, prompt[:80], {"prompt": prompt})
+            runner = self.agents[role]
+            return await asyncio.wait_for(runner.run_task(task_id, prompt), timeout=DISPATCH_TIMEOUT)
+        finally:
+            _delegation_chain.reset(token)
 
     async def stream_dispatch(self, role: AgentRole, prompt: str) -> AsyncIterator[str]:
         runner = self.agents[role]

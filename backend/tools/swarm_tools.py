@@ -55,7 +55,13 @@ async def update_task(task_id: str, status: str, result: str | None = None) -> T
 
 
 async def delegate_to_agent(agent: str, prompt: str) -> ToolResult:
-    """Görevi başka bir ajana devreder ve SwarmEngine üzerinden senkron çalıştırır."""
+    """Görevi başka bir ajana devreder ve SwarmEngine üzerinden senkron çalıştırır.
+
+    `SwarmEngine.dispatch()` bir delegasyon döngüsünü (A->B->A) kilitlenmeden
+    önce `DelegationCycleError` ile, beklenmeyen bir takılmayı ise
+    `asyncio.TimeoutError` ile raporlar — ikisi de burada temiz bir
+    `ToolResult` hatasına dönüşür, model veya çağıran ajan asla asılı kalmaz.
+    """
     role = _parse_role(agent)
     if role is None:
         return ToolResult(False, f"Bilinmeyen rol: {agent}", 400)
@@ -64,6 +70,8 @@ async def delegate_to_agent(agent: str, prompt: str) -> ToolResult:
     try:
         reply = await _engine_ref.dispatch(role, prompt)
         return ToolResult(True, reply)
+    except TimeoutError:
+        return ToolResult(False, f"Delegasyon zaman aşımına uğradı: {agent}", 504)
     except Exception as e:  # noqa: BLE001
         return ToolResult(False, str(e), 1)
 
