@@ -364,7 +364,12 @@ ipcMain.handle("connect", async (event, payload) => {
   return await connectDirectByUrl(url, setupWin);
 });
 
-ipcMain.handle("retry", () => autoWakeAndConnect(true));
+ipcMain.handle("retry", (event, payload) => {
+  const newRunpodApiKey = payload?.runpodApiKey;
+  if (newRunpodApiKey) cfg.runpodApiKey = newRunpodApiKey;
+  saveConfig(cfg);
+  return autoWakeAndConnect(true);
+});
 ipcMain.on("open-external", (_, url) => shell.openExternal(url));
 
 // ── Yerel Klasör Köprüsü ("📥 Projeyi PC'ye Kaydet" / "📂 Klasörü Aç") ──

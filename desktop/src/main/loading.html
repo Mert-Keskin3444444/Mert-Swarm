@@ -51,6 +51,14 @@
       font-size: 13px; display: none;
     }
     button:hover { background: #388bfd; }
+    .retry-row { display: none; flex-direction: column; gap: 8px; align-items: center; }
+    .retry-row input {
+      width: 320px; padding: 8px 12px; background: #0d1117;
+      border: 1px solid #30363d; border-radius: 6px; color: #e6edf3;
+      font-size: 12px;
+    }
+    .retry-row input:focus { outline: none; border-color: #388bfd; }
+    .retry-row .hint { font-size: 11px; color: #8b949e; }
   </style>
 </head>
 <body>
@@ -63,7 +71,11 @@
   </div>
   <div class="status-line" id="status">Başlatılıyor…</div>
   <div class="error-box" id="errBox"></div>
-  <button id="retryBtn" onclick="window.swarm.retry()">Yeniden Dene</button>
+  <div class="retry-row" id="retryRow">
+    <div class="hint">Farklı bir RunPod API Key ile tekrar dene (opsiyonel):</div>
+    <input type="password" id="retryKeyInput" placeholder="Boş bırakılırsa mevcut key kullanılır" autocomplete="off" />
+    <button id="retryBtn" style="display:inline-block;" onclick="doRetry()">Yeniden Dene</button>
+  </div>
 
   <script>
     const steps = { pod: "s1", vllm: "s2", connect: "s3" };
@@ -86,9 +98,19 @@
     window.addEventListener("swarm-error", (e) => {
       document.getElementById("errBox").style.display = "block";
       document.getElementById("errBox").textContent = e.detail.message;
-      document.getElementById("retryBtn").style.display = "inline-block";
+      document.getElementById("retryRow").style.display = "flex";
       document.getElementById("status").textContent = "Hata oluştu.";
     });
+
+    function doRetry() {
+      const input = document.getElementById("retryKeyInput");
+      const newKey = input.value.trim();
+      document.getElementById("retryBtn").disabled = true;
+      document.getElementById("status").textContent = "Tekrar deneniyor…";
+      document.getElementById("errBox").style.display = "none";
+      document.getElementById("retryRow").style.display = "none";
+      window.swarm.retry(newKey ? { runpodApiKey: newKey } : undefined);
+    }
   </script>
 </body>
 </html>
