@@ -1,14 +1,14 @@
 {
   "name": "mert-swarm-desktop",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "MertSwarm.exe — ince istemci kabuğu (tüm işlem RunPod'da)",
   "main": "src/main/main.js",
   "scripts": {
-    "start":       "electron .",
-    "build":       "electron-builder --win",
+    "start": "electron .",
+    "build": "electron-builder --win",
     "build:check": "node -e \"require('./src/main/main.js')\" || true",
-    "pack":        "electron-builder --dir",
-    "test":        "node --test"
+    "pack": "electron-builder --dir",
+    "test": "node --test"
   },
   "author": "Mert",
   "license": "MIT",
@@ -16,15 +16,15 @@
     "electron-updater": "^6.3.9"
   },
   "devDependencies": {
-    "electron":         "^31.0.0",
+    "electron": "^31.0.0",
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId":       "com.mert.swarm",
+    "appId": "com.mert.swarm",
     "productName": "MertSwarm",
     "win": {
       "target": "nsis",
-      "icon":   "assets/icon.ico"
+      "icon": "assets/icon.ico"
     },
     "nsis": {
       "oneClick": true,
@@ -39,13 +39,13 @@
     ],
     "directories": {
       "buildResources": "assets",
-      "output":         "release"
+      "output": "release"
     },
     "publish": [
       {
         "provider": "github",
-        "owner":    "Mert-Keskin3444444",
-        "repo":     "Mert-Swarm",
+        "owner": "Mert-Keskin3444444",
+        "repo": "Mert-Swarm",
         "releaseType": "release"
       }
     ]
