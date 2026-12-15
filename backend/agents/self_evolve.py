@@ -51,7 +51,7 @@ async def _run_check(name: str, cmd: list[str], cwd: Path, timeout: float = 45.0
         )
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             proc.kill()
             return {"name": name, "ok": False, "exit_code": -1, "output": f"Zaman aşımı ({timeout}s)"}
         out = (stdout.decode("utf-8", errors="replace") + "\n" + stderr.decode("utf-8", errors="replace")).strip()

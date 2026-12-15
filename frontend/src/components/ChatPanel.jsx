@@ -23,21 +23,6 @@ const ROLES = [
   { value:"arastirmaci",      label:"Araştırmacı"            },
 ];
 
-function MessageContent({ content }) {
-  const parts = content.split(/(```[\s\S]*?```)/g);
-  return parts.map((part, i) => {
-    if (part.startsWith("```")) {
-      const lines = part.slice(3,-3).split("\n");
-      const lang = lines[0].trim();
-      const code = lines.slice(1).join("\n");
-      return <div key={i}>{lang && <span style={{ fontSize:10, color:"var(--text-dim)",
-        background:"var(--bg-hover)", padding:"1px 6px", borderRadius:"2px 2px 0 0" }}>{lang}</span>}
-        <pre style={{ marginTop:0 }}>{code}</pre></div>;
-    }
-    return <span key={i} style={{ whiteSpace:"pre-wrap", wordBreak:"break-word" }}>{part}</span>;
-  });
-}
-
 export default function ChatPanel({ onSend, streamBuffer, streaming, connected, lastError }) {
   const [messages, setMessages] = useState([
     { role:"assistant", content:"Merhaba! Ben Mert Swarm koordinatörüyüm. Ne yapmamı istiyorsun?", agent:"Koordinatör" }
