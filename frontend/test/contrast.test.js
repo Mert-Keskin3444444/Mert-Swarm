@@ -54,3 +54,15 @@ for (const textName of textColors) {
     });
   }
 }
+
+// Y2'nin incelemesi (PR #104, tasarım modernizasyonu): kullanıcı sohbet
+// balonu artık --accent-soft arka plan üzerinde beyaz metin kullanıyor
+// (ChatPanel.jsx) — bu çift önceki döngüde (sadece text-main/muted/dim x
+// bg-deep/panel/hover) kapsanmıyordu. Buraya ayrı test olarak eklendi.
+test("beyaz metin (#fff) / --accent-soft WCAG AA kontrastı karşılıyor (>=4.5:1) — kullanıcı sohbet balonu", () => {
+  const ratio = contrastRatio("#ffffff", readVar("accent-soft"));
+  assert.ok(
+    ratio >= AA_NORMAL_TEXT,
+    `#fff / --accent-soft (${readVar("accent-soft")}) = ${ratio.toFixed(2)}:1, AA eşiği 4.5:1`
+  );
+});

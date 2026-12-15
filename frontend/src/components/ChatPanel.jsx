@@ -66,25 +66,34 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected, 
   return (
     <div style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden", background:"var(--bg-deep)" }}>
       {/* Mesajlar */}
-      <div style={{ flex:1, overflowY:"auto", padding:"20px 24px", display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={{ flex:1, overflowY:"auto", padding:"22px 26px", display:"flex", flexDirection:"column", gap:18 }}>
         {messages.map((m, i) => (
-          <div key={i} style={{ maxWidth:"80%", display:"flex", flexDirection:"column", gap:4,
+          <div key={i} style={{ maxWidth:"78%", display:"flex", flexDirection:"column", gap:5,
             alignSelf: m.role==="user" ? "flex-end" : "flex-start",
             alignItems: m.role==="user" ? "flex-end" : "flex-start" }}>
-            <div style={{ display:"flex", alignItems:"center", gap:4, fontSize:11, color:"var(--text-dim)" }}>
+            <div style={{ display:"flex", alignItems:"center", gap:5, fontSize:11, color:"var(--text-dim)", fontWeight:600 }}>
               {m.role==="user" ? <><User size={12}/> Sen</> : <><Bot size={12}/> {m.agent}</>}
             </div>
-            <div style={{ background:"var(--bg-panel)", border:"1px solid var(--border)",
-              borderRadius:"var(--radius)", padding:"10px 14px", fontSize:13, lineHeight:1.6 }}>
+            <div style={{
+              background: m.role==="user" ? "var(--accent-soft)" : "var(--bg-panel)",
+              border: m.role==="user" ? "none" : "1px solid var(--border)",
+              borderRadius:"var(--radius-lg)",
+              borderBottomRightRadius: m.role==="user" ? 4 : "var(--radius-lg)",
+              borderBottomLeftRadius: m.role==="user" ? "var(--radius-lg)" : 4,
+              padding:"11px 15px", fontSize:13, lineHeight:1.6, boxShadow:"var(--shadow-sm)",
+              color: m.role==="user" ? "#fff" : "var(--text-main)" }}>
               <MessageContent content={m.content}/>
             </div>
           </div>
         ))}
         {streaming && streamBuffer && (
-          <div style={{ maxWidth:"80%", display:"flex", flexDirection:"column", gap:4, alignSelf:"flex-start" }}>
-            <div style={{ fontSize:11, color:"var(--text-dim)" }}><Bot size={12}/> {ROLES.find(r=>r.value===role)?.label}</div>
+          <div style={{ maxWidth:"78%", display:"flex", flexDirection:"column", gap:5, alignSelf:"flex-start" }}>
+            <div style={{ display:"flex", alignItems:"center", gap:5, fontSize:11, color:"var(--text-dim)", fontWeight:600 }}>
+              <Bot size={12}/> {ROLES.find(r=>r.value===role)?.label}
+            </div>
             <div style={{ background:"var(--bg-panel)", border:"1px solid var(--border)",
-              borderRadius:"var(--radius)", padding:"10px 14px", fontSize:13 }}>
+              borderRadius:"var(--radius-lg)", borderBottomLeftRadius:4,
+              padding:"11px 15px", fontSize:13, boxShadow:"var(--shadow-sm)" }}>
               <MessageContent content={streamBuffer}/><span style={{ opacity:0.6 }}>▌</span>
             </div>
           </div>
@@ -93,11 +102,11 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected, 
       </div>
 
       {/* Input */}
-      <div style={{ borderTop:"1px solid var(--border)", padding:"12px 16px", display:"flex",
-        gap:8, alignItems:"flex-end", background:"var(--bg-panel)" }}>
+      <div style={{ borderTop:"1px solid var(--border)", padding:"14px 18px", display:"flex",
+        gap:10, alignItems:"flex-end", background:"var(--bg-panel)" }}>
         <select value={role} onChange={e=>setRole(e.target.value)} style={{
           background:"var(--bg-hover)", border:"1px solid var(--border)", color:"var(--text-muted)",
-          borderRadius:"var(--radius-sm)", padding:"6px 8px", fontSize:12, outline:"none",
+          borderRadius:"var(--radius-sm)", padding:"8px 10px", fontSize:12, outline:"none",
           cursor:"pointer", minWidth:110, alignSelf:"flex-end", marginBottom:2 }}>
           {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
         </select>
@@ -106,13 +115,15 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected, 
           placeholder={connected?"Mesaj yaz…":"Bağlantı bekleniyor…"}
           rows={3} disabled={!connected||streaming}
           style={{ flex:1, background:"var(--bg-hover)", border:"1px solid var(--border)",
-            color:"var(--text-main)", borderRadius:"var(--radius)", padding:"10px 12px",
-            fontSize:13, fontFamily:"var(--font-ui)", resize:"none", outline:"none", lineHeight:1.5 }}/>
+            color:"var(--text-main)", borderRadius:"var(--radius)", padding:"11px 14px",
+            fontSize:13, fontFamily:"var(--font-ui)", resize:"none", outline:"none", lineHeight:1.5,
+            transition:"border-color 0.15s var(--ease)" }}/>
         <button onClick={send} disabled={!input.trim()||!connected||streaming}
           style={{ background:"var(--accent-soft)", border:"none", color:"#fff",
-            borderRadius:"var(--radius)", padding:"10px 14px", cursor:"pointer",
+            borderRadius:"50%", width:40, height:40, cursor:"pointer",
             display:"flex", alignItems:"center", justifyContent:"center", alignSelf:"flex-end",
-            opacity:(!input.trim()||!connected||streaming)?0.4:1 }}>
+            opacity:(!input.trim()||!connected||streaming)?0.4:1, boxShadow:"var(--shadow-sm)",
+            transition:"opacity 0.15s var(--ease)" }}>
           <Send size={16}/>
         </button>
       </div>
