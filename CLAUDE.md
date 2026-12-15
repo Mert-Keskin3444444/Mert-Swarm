@@ -6,6 +6,8 @@ Bu depoda çalışan her ajan/oturum (lokal veya bulut) aşağıdaki kuralları 
 
 Kullanıcının fiziksel bilgisayarında hiçbir kurulum/build/test yapılmaz. Tüm kod GitHub üzerinden, tüm çalıştırma RunPod pod veya GitHub Actions/cloud session üzerinden yürütülür. Geçici işlem gerekiyorsa sistem temp dizini kullanılır, kullanıcının görünür klasörlerine (Desktop vb.) hiçbir şey yazılmaz.
 
+**İstisna — Yerel Klasör Köprüsü:** Masaüstü istemcideki ("📥 Projeyi PC'ye Kaydet") özelliği, YALNIZCA kullanıcının Electron klasör seçiciyle açıkça seçtiği hedef klasöre nihai proje dosyalarını/exe'lerini kaydedebilir (path-traversal korumalı, bkz. `desktop/src/main/sync_guard.js` + `backend/tools/sync_tools.py`). Bu dar istisna dışında kurulum/build/test/log yasağı aynen geçerlidir — bu özellik hiçbir şeyi yerelde derlemez/çalıştırmaz, sadece RunPod'dan kullanıcının seçtiği klasöre tek yönlü, salt-okunur dosya kopyalar.
+
 ## 2. RunPod Maliyet Anayasası
 
 1. **Pod kapalıyken geliştirme ($0 kuralı):** Kod yazımı, PR, code review, lint, mock-LLM testleri, GitHub Actions `.exe` build'leri hep pod KAPALIYKEN yapılır. Pod sadece gerçek A40 GPU/vLLM doğrulaması gerektiğinde açılır.

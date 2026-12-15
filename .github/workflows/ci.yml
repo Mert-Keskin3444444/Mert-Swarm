@@ -33,6 +33,22 @@ jobs:
       - name: Run backend tests
         run: pytest tests/backend/ -v --tb=short
 
+  desktop-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # sync_guard.js dış bağımlılık içermez — npm install gerekmeden,
+      # Node'un yerleşik test runner'ıyla doğrudan çalışır.
+      - name: Run desktop unit tests
+        working-directory: desktop
+        run: npm test
+
   desktop-build:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
