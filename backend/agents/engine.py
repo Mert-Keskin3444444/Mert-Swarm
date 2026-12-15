@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -67,6 +68,62 @@ def worktree_root_for(role: AgentRole) -> str | None:
     """Ajanın sandbox kök dizini — kod yazmayan ajanlar için None."""
     wt = AGENTS[role].worktree
     return f"{WORKTREES_BASE}/{wt}" if wt else None
+
+
+# ── Kurşun geçirmez tool-calling: içerik tabanlı fallback ayrıştırıcı ───────
+#
+# Mert'in talimatı (canlı A40 doğrulamasındaki kritik bulgu üzerine): vLLM'in
+# native `--tool-call-parser hermes`'i, Qwen2.5-Coder-32B-AWQ'nun fine-tune
+# çıktısıyla (ör. `<tools>{"name":...}</tools>`, bazen de düz `<tool_call>`
+# etiketi ama hermes'in beklediğinden farklı bir iç yapıyla) her zaman
+# eşleşmiyor — bu durumda `message.tool_calls` None/boş dönüyor ama model
+# niyetini `content` alanına yazmış oluyor. roles.py'deki few-shot system
+# prompt eki modelin doğru formatı üretme olasılığını artırır (katman 1);
+# burası ise native parser'ın YAKALAYAMADIĞI durumlar için bir son çare
+# (katman 2) — ikisi birbirini tamamlar, biri yetmezse diğeri devreye girer.
+_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_TOOLS_BLOCK_RE = re.compile(r"<tools>\s*(\{.*?\})\s*</tools>", re.DOTALL)
+
+
+def _parse_fallback_tool_calls(content: str | None) -> list[dict] | None:
+    """`content` içinde `<tool_call>{...}</tool_call>` ya da `<tools>{...}</tools>`
+    bloğu olarak gizlenmiş tool-call'ları ayrıştırır (native `tool_calls` alanı
+    boşken). Her eşleşmeye sentetik bir `id` verilir — gerçek bir tool_call_id
+    yoktur çünkü model bunu tool_calls alanı yerine content'e yazmıştır.
+    """
+    if not content:
+        return None
+    matches = _TOOL_CALL_BLOCK_RE.findall(content) or _TOOLS_BLOCK_RE.findall(content)
+    if not matches:
+        return None
+    calls: list[dict] = []
+    for i, raw in enumerate(matches):
+        try:
+            obj = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        name = obj.get("name")
+        if not name:
+            continue
+        args = obj.get("arguments", {})
+        calls.append({
+            "id": f"fallback_{i}",
+            "type": "function",
+            "function": {
+                "name": name,
+                "arguments": args if isinstance(args, str) else json.dumps(args),
+            },
+        })
+    return calls or None
+
+
+def _strip_tool_call_blocks(content: str) -> str:
+    """Fallback ayrıştırmadan sonra, history'e eklenecek assistant mesajından
+    ham `<tool_call>`/`<tools>` bloklarını temizler (model aynı metni bir
+    sonraki turda tekrar görüp kafası karışmasın diye)."""
+    stripped = _TOOL_CALL_BLOCK_RE.sub("", content)
+    stripped = _TOOLS_BLOCK_RE.sub("", stripped)
+    return stripped.strip()
 
 
 class LLMClient:
@@ -200,12 +257,23 @@ class AgentRunner:
                     resp = await self.llm.chat(self.history, tools=tools)
                     message = resp["choices"][0]["message"]
                     tool_calls = message.get("tool_calls")
+                    content = message.get("content") or ""
                     if not tool_calls:
-                        reply = message.get("content") or ""
-                        self.history.append({"role": "assistant", "content": reply})
-                        await update_task(task_id, "done", result=reply)
-                        return reply
-                    self.history.append(message)
+                        # Native hermes parser'ı yakalayamamış olabilir (bkz.
+                        # modül üstü not) — content'i fallback olarak tara.
+                        fallback = _parse_fallback_tool_calls(content)
+                        if fallback:
+                            tool_calls = fallback
+                            content = _strip_tool_call_blocks(content)
+                    if not tool_calls:
+                        self.history.append({"role": "assistant", "content": content})
+                        await update_task(task_id, "done", result=content)
+                        return content
+                    self.history.append({
+                        "role": "assistant",
+                        "content": content or None,
+                        "tool_calls": tool_calls,
+                    })
                     for call in tool_calls:
                         name = call["function"]["name"]
                         try:
@@ -256,13 +324,25 @@ class AgentRunner:
                         elif event["type"] == "tool_calls":
                             tool_calls = event["tool_calls"]
 
+                    full_text = "".join(content_parts)
                     if not tool_calls:
-                        self.history.append({"role": "assistant", "content": "".join(content_parts)})
+                        # Native hermes parser'ı yakalayamamış olabilir — akışın
+                        # bittiği content'i fallback olarak tara (bkz. modül
+                        # üstü not). Not: bu durumda ham <tool_call>/<tools>
+                        # metni istemciye zaten akmış olur — geriye alınamaz,
+                        # ama tool yine de doğru çalıştırılır.
+                        fallback = _parse_fallback_tool_calls(full_text)
+                        if fallback:
+                            tool_calls = fallback
+                            full_text = _strip_tool_call_blocks(full_text)
+
+                    if not tool_calls:
+                        self.history.append({"role": "assistant", "content": full_text})
                         return
 
                     self.history.append({
                         "role": "assistant",
-                        "content": "".join(content_parts) or None,
+                        "content": full_text or None,
                         "tool_calls": tool_calls,
                     })
                     for call in tool_calls:

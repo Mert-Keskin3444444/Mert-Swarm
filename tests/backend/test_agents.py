@@ -492,3 +492,115 @@ async def test_stream_dispatch_times_out_instead_of_hanging_forever(monkeypatch)
                 pass
         assert engine_module._delegation_chain.get() == ()
         await engine.close()
+
+
+# ── Fallback içerik ayrıştırıcı — hermes parser'ın kaçırdığı tool_calls ─────
+
+def test_parse_fallback_tool_calls_from_tool_call_tag():
+    from backend.agents.engine import _parse_fallback_tool_calls
+
+    content = (
+        'Dosyayı yazıyorum.\n<tool_call>\n'
+        '{"name": "write_file", "arguments": {"path": "x.txt", "content": "hi"}}\n'
+        '</tool_call>'
+    )
+    calls = _parse_fallback_tool_calls(content)
+    assert calls is not None
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "write_file"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"path": "x.txt", "content": "hi"}
+
+
+def test_parse_fallback_tool_calls_from_tools_tag():
+    """Araştırmacı'nın gözlemlediği gerçek Qwen2.5-Coder çıktı formatı (<tools> etiketi)."""
+    from backend.agents.engine import _parse_fallback_tool_calls
+
+    content = '<tools>{"name": "read_file", "arguments": {"path": "a.py"}}</tools>'
+    calls = _parse_fallback_tool_calls(content)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "read_file"
+
+
+def test_parse_fallback_tool_calls_multiple_blocks():
+    from backend.agents.engine import _parse_fallback_tool_calls
+
+    content = (
+        '<tool_call>{"name": "a", "arguments": {}}</tool_call>'
+        '<tool_call>{"name": "b", "arguments": {"x": 1}}</tool_call>'
+    )
+    calls = _parse_fallback_tool_calls(content)
+    assert [c["function"]["name"] for c in calls] == ["a", "b"]
+
+
+def test_parse_fallback_tool_calls_none_when_no_block():
+    from backend.agents.engine import _parse_fallback_tool_calls
+
+    assert _parse_fallback_tool_calls("sıradan bir cevap, araç çağrısı yok") is None
+    assert _parse_fallback_tool_calls(None) is None
+    assert _parse_fallback_tool_calls("") is None
+
+
+def test_strip_tool_call_blocks_removes_tags():
+    from backend.agents.engine import _strip_tool_call_blocks
+
+    content = 'önce\n<tool_call>{"name": "a", "arguments": {}}</tool_call>\nsonra'
+    stripped = _strip_tool_call_blocks(content)
+    assert "<tool_call>" not in stripped
+    assert "önce" in stripped and "sonra" in stripped
+
+
+@pytest.mark.asyncio
+async def test_run_task_uses_fallback_parser_when_native_tool_calls_empty():
+    """Native tool_calls boş ama content'te <tools> bloğu varsa (hermes
+    parser'ın kaçırdığı gerçek Qwen2.5-Coder senaryosu), fallback ayrıştırıcı
+    devreye girip tool'u yine de doğru çalıştırmalı."""
+    from backend.tools.sandbox import ToolResult
+
+    mock_llm = MagicMock()
+    mock_llm.chat = AsyncMock(side_effect=[
+        {"choices": [{"message": {
+            "role": "assistant",
+            "content": '<tools>{"name": "read_file", "arguments": {"path": "x.txt"}}</tools>',
+            "tool_calls": None,
+        }}]},
+        {"choices": [{"message": {"content": "Dosya okundu."}}]},
+    ])
+
+    with patch("backend.db.database.aiosqlite.connect") as mock_conn, \
+         patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "dosya içeriği")
+         )) as mock_dispatch:
+        mock_conn.return_value = await _mock_db_patch()
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        result = await runner.run_task("task-fb", "x.txt dosyasını oku")
+
+    assert result == "Dosya okundu."
+    mock_dispatch.assert_awaited_once_with(AgentRole.H1, "read_file", {"path": "x.txt"}, worktree_root_for(AgentRole.H1))
+    # History'deki assistant mesajında ham <tools> bloğu kalmamalı.
+    assistant_msgs = [m for m in runner.history if m.get("role") == "assistant" and m.get("tool_calls")]
+    assert len(assistant_msgs) == 1
+    assert assistant_msgs[0]["content"] is None
+
+
+@pytest.mark.asyncio
+async def test_stream_task_uses_fallback_parser_when_native_tool_calls_empty():
+    from backend.tools.sandbox import ToolResult
+
+    mock_llm = MagicMock()
+    mock_llm.stream_chat = _fake_stream_chat([
+        [{"type": "content", "text": '<tools>{"name": "read_file", "arguments": {"path": "x.txt"}}</tools>'}],
+        [{"type": "content", "text": "Dosya okundu."}],
+    ])
+
+    with patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "dosya içeriği")
+         )) as mock_dispatch:
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        chunks = [c async for c in runner.stream_task("x.txt dosyasını oku")]
+
+    full = "".join(chunks)
+    assert "[tool_call] read_file" in full
+    assert "Dosya okundu." in full
+    mock_dispatch.assert_awaited_once_with(AgentRole.H1, "read_file", {"path": "x.txt"}, worktree_root_for(AgentRole.H1))

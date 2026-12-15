@@ -215,3 +215,31 @@ AGENTS: dict[AgentRole, AgentDef] = {
         allowed_tool_roles=frozenset({"fs_tools", "web_tools", "memory_tools", "swarm_tools"}),
     ),
 }
+
+# Araştırmacı bulgusu: vLLM `--tool-call-parser hermes`, Qwen2.5-Coder-32B-AWQ'nun
+# fine-tune sırasında gördüğü doğal çıktı formatıyla (ör. `<tools>{"name":...}</tools>`)
+# uyuşmuyor ve tool_calls hep None dönüyor — engine.py'deki tool-calling döngüsü
+# (PR #26/#28) canlıda hiç tetiklenmiyordu. Bu few-shot ek, modeli hermes
+# parser'ının beklediği `<tool_call>` etiketine açıkça yönlendirir. Sadece
+# fonksiyon-çağırma araçları olan (allowed_tool_roles boş olmayan) rollere eklenir.
+_HERMES_TOOL_CALL_FEWSHOT = """
+
+When you need to call a tool, respond with ONLY a `<tool_call>` block in this exact format (no other text before/after it):
+<tool_call>
+{"name": "<function_name>", "arguments": {<json_object>}}
+</tool_call>
+
+Example:
+User: Write "hello" to /tmp/test.txt
+Assistant:
+<tool_call>
+{"name": "write_file", "arguments": {"path": "/tmp/test.txt", "content": "hello"}}
+</tool_call>
+
+If you need to call multiple tools, emit multiple separate `<tool_call>` blocks, one after another, each with its own tags. Never wrap the JSON in a code block, never use `<tools>` tags, and never put arguments as a JSON string — arguments must be a raw JSON object inside the tag.
+"""
+
+for _defn in AGENTS.values():
+    if _defn.allowed_tool_roles:
+        _defn.system_prompt += _HERMES_TOOL_CALL_FEWSHOT
+del _defn

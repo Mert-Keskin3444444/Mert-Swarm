@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 # =============================================================================
 # start_vllm_a40.sh — A40 48GB için vLLM sunucusu
-# Model: Qwen/Qwen2.5-Coder-32B-Instruct-AWQ (~20GB VRAM)
+# Model: Qwen/Qwen2.5-Coder-32B-Instruct-AWQ (~20GB VRAM, varsayılan — değiştirilmedi)
 # İsteğe bağlı 2. model: DeepSeek-R1-Distill-Qwen-32B-AWQ
+#
+# Model seçimi zaten LLM_MODEL env değişkeniyle yapılır (varsayılan değişmedi):
+#   LLM_MODEL="Qwen/Qwen3-32B-AWQ" bash start_vllm_a40.sh
+# backend/api/app.py da aynı LLM_MODEL'i okur — ikisi birlikte değiştirilmeli.
+# Qwen3-32B-AWQ, native tool-calling'i (hermes parser ile) Qwen2.5-Coder'dan
+# daha güvenilir desteklediği bilinen bir alternatiftir (bkz. Araştırmacı
+# bulgusu: Qwen2.5-Coder fine-tune çıktısı hermes'in beklediği <tool_call>
+# etiketiyle değil <tools> etiketiyle eşleşiyor — engine.py'deki fallback
+# content-parser + few-shot system prompt eki bunu telafi ediyor, PR aynı).
 # =============================================================================
 set -euo pipefail
 
