@@ -100,6 +100,58 @@ async def test_http_request_success(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_http_request_follows_safe_redirect(monkeypatch):
+    def handler(request):
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "/landed"})
+        return httpx.Response(200, text="hedefe ulaşıldı")
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.http_request("GET", "https://example.com/start")
+    assert result.ok
+    assert "hedefe ulaşıldı" in result.output
+
+
+@pytest.mark.asyncio
+async def test_http_request_rejects_redirect_to_cloud_metadata(monkeypatch):
+    """KK/Yönetici 2 bulgusu: follow_redirects=True ile dış bir URL, 302 ile
+    169.254.169.254'e yönlendirerek SSRF korumasını atlatabiliyordu. Artık her
+    hop tekrar doğrulanıyor — ikinci hop'a asla istek atılmamalı."""
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data/"})
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.http_request("GET", "https://example.com/start")
+    assert not result.ok
+    assert result.exit_code == 403
+    assert len(calls) == 1  # metadata IP'ye asla gerçek istek atılmadı
+
+
+@pytest.mark.asyncio
+async def test_http_request_rejects_redirect_to_localhost(monkeypatch):
+    def handler(request):
+        return httpx.Response(302, headers={"location": "http://localhost/admin"})
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.http_request("GET", "https://example.com/start")
+    assert not result.ok
+    assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_http_request_too_many_redirects(monkeypatch):
+    def handler(request):
+        return httpx.Response(302, headers={"location": "/next"})
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.http_request("GET", "https://example.com/start")
+    assert not result.ok
+
+
+@pytest.mark.asyncio
 async def test_http_request_4xx_marks_not_ok(monkeypatch):
     def handler(request):
         return httpx.Response(404, text="yok")

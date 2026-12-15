@@ -67,6 +67,10 @@ def _validate_url(url: str) -> str | None:
     return None
 
 
+_MAX_REDIRECTS = 5
+_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+
+
 async def http_request(
     method: str,
     url: str,
@@ -74,21 +78,37 @@ async def http_request(
     json_body: dict | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> ToolResult:
-    """GET/POST/PUT/DELETE HTTP isteği yapar (kendi yazdığın API'leri canlı test etmek için)."""
+    """GET/POST/PUT/DELETE HTTP isteği yapar (kendi yazdığın API'leri canlı test etmek için).
+
+    Yönlendirmeler httpx'e bırakılmaz (`follow_redirects=False`): her hop manuel
+    olarak takip edilip `_validate_url` ile tekrar doğrulanır. Aksi halde dış bir
+    URL, 302 ile bulut metadata (169.254.169.254) veya localhost'a yönlendirerek
+    SSRF korumasını hiç doğrulanmadan atlatabilirdi (KK bulgusu).
+    """
     method = method.upper()
     if method not in _ALLOWED_METHODS:
         return ToolResult(False, f"Desteklenmeyen metod: {method}", 400)
-    err = _validate_url(url)
-    if err:
-        return ToolResult(False, err, 403)
-    try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            resp = await client.request(method, url, headers=headers, json=json_body)
-    except httpx.HTTPError as e:
-        return ToolResult(False, f"İstek hatası: {e}", 1)
-    body = resp.text[:MAX_BODY_CHARS]
-    ok = resp.status_code < 400
-    return ToolResult(ok, f"HTTP {resp.status_code}\n{body}", 0 if ok else resp.status_code)
+
+    current_url = url
+    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+        for _ in range(_MAX_REDIRECTS + 1):
+            err = _validate_url(current_url)
+            if err:
+                return ToolResult(False, err, 403)
+            try:
+                resp = await client.request(method, current_url, headers=headers, json=json_body)
+            except httpx.HTTPError as e:
+                return ToolResult(False, f"İstek hatası: {e}", 1)
+            if resp.status_code in _REDIRECT_STATUS_CODES:
+                location = resp.headers.get("location")
+                if not location:
+                    break
+                current_url = str(httpx.URL(current_url).join(location))
+                continue
+            body = resp.text[:MAX_BODY_CHARS]
+            ok = resp.status_code < 400
+            return ToolResult(ok, f"HTTP {resp.status_code}\n{body}", 0 if ok else resp.status_code)
+    return ToolResult(False, "Çok fazla yönlendirme.", 1)
 
 
 async def fetch_url(url: str, timeout: float = DEFAULT_TIMEOUT) -> ToolResult:
