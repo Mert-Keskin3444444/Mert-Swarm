@@ -17,14 +17,18 @@ DEFAULT_CSS_PATH = REPO_ROOT / "frontend" / "src" / "styles" / "global.css"
 WCAG_AA_NORMAL_TEXT = 4.5
 
 # (metin değişkeni, arka plan değişkeni) çiftleri — tema üzerinde okunabilirliği
-# garanti edilmesi gereken gerçek metin/arka-plan kombinasyonları. Yalnızca
-# dekoratif/ikincil renkler (örn. --text-dim, --border) buraya dahil değil.
+# garanti edilmesi gereken gerçek metin/arka-plan kombinasyonları.
+# --text-dim DAHİL: KK incelemesinde (PR #96) bulunduğu üzere --text-dim
+# dekoratif değil, sidebar/agent-list/model-kartı/zaman damgaları gibi
+# GERÇEK metin olarak kullanılıyor (bkz. H3'ün PR #99'daki v1.1.14 bulgusu:
+# mert'in canlı raporladığı "koyu temada metinlerin çoğu okunamıyor" bug'ının
+# kök nedeni buydu) — yalnızca --border gibi gerçekten dekoratif olanlar
+# (çizgi/ayraç, metin değil) bu listenin dışında.
+_TEXT_COLORS = ("text-main", "text-muted", "text-dim")
+_BACKGROUNDS = ("bg-deep", "bg-panel", "bg-hover")
 REQUIRED_PAIRS: list[tuple[str, str]] = [
-    ("text-main", "bg-deep"),
-    ("text-main", "bg-panel"),
-    ("text-main", "bg-hover"),
-    ("text-muted", "bg-deep"),
-    ("text-muted", "bg-panel"),
+    (text, bg) for text in _TEXT_COLORS for bg in _BACKGROUNDS
+] + [
     ("accent", "bg-deep"),
     ("green", "bg-deep"),
     ("yellow", "bg-deep"),
