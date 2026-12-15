@@ -15,6 +15,10 @@ TOOL_MODULES: frozenset[str] = frozenset({
     "security_tools",
     "memory_tools",
     "swarm_tools",
+    # Mert'in 2026-12-15 onayı ("Seçenek C"): kullanıcının kendi Windows PC'sinde
+    # dosya oku/yaz/sil + terminal komutu — sadece Koordinatör+H1-H4+Hata Ayıklayıcı
+    # (bkz. backend/tools/local_exec_tools.py).
+    "local_exec_tools",
 })
 
 _ALL_TOOL_MODULES: frozenset[str] = TOOL_MODULES
@@ -72,6 +76,7 @@ AGENTS: dict[AgentRole, AgentDef] = {
         ),
         allowed_tool_roles=frozenset({
             "fs_tools", "git_tools", "web_tools", "security_tools", "memory_tools", "swarm_tools",
+            "local_exec_tools",
         }),
     ),
     AgentRole.GM: AgentDef(
@@ -201,7 +206,7 @@ AGENTS: dict[AgentRole, AgentDef] = {
         ),
         allowed_tool_roles=frozenset({
             "fs_tools", "shell_tools", "git_tools", "web_tools",
-            "security_tools", "memory_tools", "swarm_tools",
+            "security_tools", "memory_tools", "swarm_tools", "local_exec_tools",
         }),
     ),
     AgentRole.RESEARCHER: AgentDef(

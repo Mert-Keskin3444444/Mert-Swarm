@@ -34,7 +34,7 @@ from backend.api.models import router as models_router
 from backend.api.project_sync import router as project_sync_router
 from backend.auto_sleep import idle_watcher, touch
 from backend.db.database import init_db
-from backend.tools import swarm_tools
+from backend.tools import local_exec_tools, swarm_tools
 from backend.tools.registry import register_all_tools
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8000")
@@ -158,6 +158,7 @@ async def lifespan(app: FastAPI):
     register_all_tools()
     engine = SwarmEngine(LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)
     swarm_tools.set_engine(engine)
+    local_exec_tools.set_sender(broadcast)
     asyncio.create_task(idle_watcher())
     watcher_task = asyncio.create_task(_vllm_readiness_watcher())
     _profile_log("backend (FastAPI) hazır — UI erişilebilir olmalı (vLLM hâlâ ayrı yükleniyor olabilir)")
@@ -374,6 +375,12 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                     reset_target = "all"
                 await websocket.send_json({"type": "reset_done", "reset": reset_target})
                 await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
+            elif msg.get("type") == "local_exec_result":
+                # Masaüstü istemcinin local_exec_tools.local_fs_*/local_run_command
+                # isteklerine verdiği yanıt — korelasyon id'siyle bekleyen tool-call'a
+                # iletilir (bkz. local_exec_tools.resolve_result). Client'a bir
+                # yanıt gönderilmez, sadece bekleyen Future çözülür.
+                local_exec_tools.resolve_result(msg)
     except WebSocketDisconnect:
         pass
     finally:
