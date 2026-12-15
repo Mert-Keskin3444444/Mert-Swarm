@@ -95,6 +95,19 @@ export function useModels() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Y1 bulgusu: switch_model backend tarafında _active_model_id'yi ANINDA
+  // günceller (bu yüzden switch sonrası tek seferlik load() aktif rozeti
+  // doğru gösteriyor), ama vLLM yeniden yüklenmesi arka planda dakikalarca
+  // sürebilir ve vllmReady true olduğunda hiçbir şey bunu tekrar sorgulamıyordu
+  // — "vLLM hazırlanıyor" rozeti vLLM gerçekten hazır olduktan sonra bile
+  // süresiz takılı kalıyordu (stale badge). vllmReady false olduğu sürece
+  // periyodik olarak tekrar sorgula, true olunca durdur.
+  useEffect(() => {
+    if (usingMock || vllmReady) return;
+    const id = setInterval(load, 3000);
+    return () => clearInterval(id);
+  }, [usingMock, vllmReady, load]);
+
   const switchModel = useCallback(async (modelId) => {
     setSwitching(true);
     setSwitchStatus("switching");
