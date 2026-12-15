@@ -1,7 +1,13 @@
 """backend/agents/roles.py — allowed_tool_roles, model tier ve isim çakışması testleri."""
 import pytest
 
-from backend.agents.roles import AGENTS, TOOL_MODULES, AgentDef, AgentRole
+from backend.agents.roles import (
+    AGENTS,
+    TOOL_MODULES,
+    AgentDef,
+    AgentRole,
+    system_prompt_for,
+)
 
 
 def test_all_roles_are_sonnet():
@@ -65,14 +71,26 @@ def test_agent_def_rejects_unknown_tool_module():
         )
 
 
-def test_tool_roles_get_hermes_tool_call_fewshot():
+def test_tool_roles_get_hermes_fewshot_only_when_hermes_parser_active():
     """Araştırmacı bulgusu: vLLM hermes parser Qwen2.5-Coder'ın gerçek çıktısıyla
-    uyuşmuyor. Araç erişimi olan her rolün system_prompt'u modeli doğru
-    `<tool_call>` formatına yönlendiren few-shot eki içermeli."""
+    uyuşmuyor. Araç erişimi olan her rolün efektif promptu, SADECE aktif
+    tool_call_parser "hermes" iken, modeli doğru `<tool_call>` formatına
+    yönlendiren few-shot eki içermeli."""
     for role, defn in AGENTS.items():
         if defn.allowed_tool_roles:
-            assert "<tool_call>" in defn.system_prompt, role
-            assert "write_file" in defn.system_prompt, role  # örnek çağrı
+            prompt = system_prompt_for(role, "hermes")
+            assert "<tool_call>" in prompt, role
+            assert "write_file" in prompt, role  # örnek çağrı
+
+
+def test_hermes_fewshot_not_added_for_native_qwen3_coder_parser():
+    """Kural Uyumcu'nun canlı A40 bulgusu: Qwen3-Coder'ın native `qwen3_coder`
+    tool-call-parser'ı hermes few-shot'uyla saptırılırsa content:null/tool_calls
+    boş döner — bu yüzden qwen3_coder (ve hermes dışındaki her parser) aktifken
+    few-shot kesinlikle eklenmemeli."""
+    for role, defn in AGENTS.items():
+        if defn.allowed_tool_roles:
+            assert "<tool_call>" not in system_prompt_for(role, "qwen3_coder"), role
 
 
 def test_roles_without_tool_access_have_no_fewshot_pollution():
@@ -80,7 +98,7 @@ def test_roles_without_tool_access_have_no_fewshot_pollution():
     eki eklenmemeli — allowed_tool_roles boşsa ekleme yapılmamalı."""
     for role, defn in AGENTS.items():
         if not defn.allowed_tool_roles:
-            assert "<tool_call>" not in defn.system_prompt, role
+            assert "<tool_call>" not in system_prompt_for(role, "hermes"), role
 
 
 def test_research_rule_applies_only_to_coders_and_debugger():

@@ -10,7 +10,7 @@ from contextvars import ContextVar
 
 import httpx
 
-from backend.agents.roles import AGENTS, AgentDef, AgentRole
+from backend.agents.roles import AGENTS, AgentDef, AgentRole, system_prompt_for
 from backend.db.database import create_task, update_task
 from backend.tools.registry import dispatch_tool_call, tools_for_role
 from backend.tools.sandbox import ToolResult
@@ -304,15 +304,31 @@ class LLMClient:
 class AgentRunner:
     """Tek bir ajanın çalışma döngüsü."""
 
-    def __init__(self, role: AgentRole, llm: LLMClient):
+    def __init__(self, role: AgentRole, llm: LLMClient, tool_call_parser: str = "hermes"):
         self.defn: AgentDef = AGENTS[role]
         self.llm = llm
+        # FAZ 4 — model-switch: hangi few-shot ekinin sistem promptuna
+        # eklendiği aktif vLLM tool-call-parser'ına bağlı (bkz. roles.system_prompt_for
+        # — Qwen3-Coder'ın native qwen3_coder parser'ı hermes few-shot'uyla
+        # saptırılırsa content:null/tool_calls boş dönüyordu, canlı A40 bulgusu).
+        self.tool_call_parser = tool_call_parser
         self.history: list[dict] = [
-            {"role": "system", "content": self.defn.system_prompt}
+            {"role": "system", "content": self._system_prompt()}
         ]
         self._status = "idle"
         self._current_task: str | None = None
         self._lock = asyncio.Lock()
+
+    def _system_prompt(self) -> str:
+        return system_prompt_for(self.defn.role, self.tool_call_parser)
+
+    def set_tool_call_parser(self, tool_call_parser: str) -> None:
+        """Model-switch sonrası (bkz. SwarmEngine.set_active_model) çağrılır.
+        Konuşma geçmişini korur, sadece sistem mesajının içeriğini güncel
+        aktif modele göre yeniden hesaplar."""
+        self.tool_call_parser = tool_call_parser
+        if self.history and self.history[0].get("role") == "system":
+            self.history[0]["content"] = self._system_prompt()
 
     async def reset_history(self) -> None:
         """Geçmişi sistem promptu dışında tamamen temizler ("yeni konu" / Temiz
@@ -321,7 +337,7 @@ class AgentRunner:
         history'nin altından çekilmesi karışık/geçersiz bir duruma yol açardı.
         """
         async with self._lock:
-            self.history = [{"role": "system", "content": self.defn.system_prompt}]
+            self.history = [{"role": "system", "content": self._system_prompt()}]
 
     def _trim_history(self) -> None:
         """Sistem promptunu koru, geri kalanı MAX_HISTORY_MESSAGES ile sınırla (vLLM context limiti aşılmasın).
@@ -484,12 +500,17 @@ class SwarmEngine:
 
     def __init__(self, llm_base_url: str, model: str, api_key: str = "dummy"):
         self.llm = LLMClient(llm_base_url, api_key, model)
+        # runpod/start_vllm_a40.sh'ın okuduğu AYNI env — backend ile vLLM'in
+        # fiilen hangi tool-call-parser'la açıldığı her zaman tutarlı kalsın
+        # diye (bkz. baslat.sh adım 3b: .env `set -a` ile kaynaklanıyor,
+        # uvicorn de bu env'i görüyor).
+        self.active_tool_call_parser = os.getenv("VLLM_TOOL_CALL_PARSER", "hermes")
         self.agents: dict[AgentRole, AgentRunner] = {}
         self._init_agents()
 
     def _init_agents(self):
         for role in AgentRole:
-            self.agents[role] = AgentRunner(role, self.llm)
+            self.agents[role] = AgentRunner(role, self.llm, self.active_tool_call_parser)
 
     def get_status_snapshot(self) -> dict:
         """Sağ panele gönderilecek anlık durum."""
@@ -526,11 +547,22 @@ class SwarmEngine:
         """Tüm ajanların RAM geçmişini temizler (ör. masaüstü "yeni sohbet" eylemi)."""
         await asyncio.gather(*(runner.reset_history() for runner in self.agents.values()))
 
-    def set_active_model(self, model: str) -> None:
+    def set_active_model(self, model: str, tool_call_parser: str | None = None) -> None:
         """Model-switch sonrası (bkz. backend/api/models.py) paylaşılan
         LLMClient'in "model" alanını günceller — tüm ajanlar tek bir
-        LLMClient örneğini paylaştığı için bu tek çağrı yeterli."""
+        LLMClient örneğini paylaştığı için bu tek çağrı yeterli.
+
+        `tool_call_parser` verilmişse (switch edilen modelin katalogdaki
+        değeri) her ajanın efektif sistem promptu da buna göre yeniden
+        hesaplanır — hermes few-shot eki SADECE hermes aktifken kalmalı,
+        yoksa Qwen3-Coder gibi native-parser modellerde tool-calling'i
+        bozuyor (bkz. roles.system_prompt_for, canlı A40 blocking bulgusu).
+        """
         self.llm.set_model(model)
+        if tool_call_parser and tool_call_parser != self.active_tool_call_parser:
+            self.active_tool_call_parser = tool_call_parser
+            for runner in self.agents.values():
+                runner.set_tool_call_parser(tool_call_parser)
 
     async def dispatch(self, role: AgentRole, prompt: str) -> str:
         """Görevi ilgili ajana gönderir.

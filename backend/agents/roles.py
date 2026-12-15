@@ -220,8 +220,17 @@ AGENTS: dict[AgentRole, AgentDef] = {
 # fine-tune sırasında gördüğü doğal çıktı formatıyla (ör. `<tools>{"name":...}</tools>`)
 # uyuşmuyor ve tool_calls hep None dönüyor — engine.py'deki tool-calling döngüsü
 # (PR #26/#28) canlıda hiç tetiklenmiyordu. Bu few-shot ek, modeli hermes
-# parser'ının beklediği `<tool_call>` etiketine açıkça yönlendirir. Sadece
-# fonksiyon-çağırma araçları olan (allowed_tool_roles boş olmayan) rollere eklenir.
+# parser'ının beklediği `<tool_call>` etiketine açıkça yönlendirir.
+#
+# ÖNEMLİ (FAZ 4, Kural Uyumcu'nun canlı A40 bulgusu): bu ek SADECE aktif
+# vLLM `--tool-call-parser hermes` iken eklenmeli. Qwen3-Coder'ın native
+# `qwen3_coder` parser'ı kendi formatını bekliyor — hermes few-shot'u model
+# tool-calling çıktısını native formattan saptırıp content:null/tool_calls
+# boş dönmesine yol açıyordu (Qwen3-Coder'ın "live-verified" sayılmasını
+# BLOKLAYAN bulgu). Bu yüzden artık AgentDef.system_prompt'a KOŞULSUZ
+# eklenmiyor — bkz. `system_prompt_for()`, model-switch runtime olduğu için
+# etkin prompt da runtime'da (AgentRunner üzerinden, aktif tool_call_parser'a
+# göre) hesaplanır.
 _HERMES_TOOL_CALL_FEWSHOT = """
 
 When you need to call a tool, respond with ONLY a `<tool_call>` block in this exact format (no other text before/after it):
@@ -239,10 +248,20 @@ Assistant:
 If you need to call multiple tools, emit multiple separate `<tool_call>` blocks, one after another, each with its own tags. Never wrap the JSON in a code block, never use `<tools>` tags, and never put arguments as a JSON string — arguments must be a raw JSON object inside the tag.
 """
 
-for _defn in AGENTS.values():
-    if _defn.allowed_tool_roles:
-        _defn.system_prompt += _HERMES_TOOL_CALL_FEWSHOT
-del _defn
+def system_prompt_for(role: AgentRole, tool_call_parser: str) -> str:
+    """Bir ajanın efektif (aktif modele göre) sistem promptu.
+
+    `AGENTS[role].system_prompt` (zaten araştırma kuralını içerir) model-
+    bağımsız sabit kısımdır; hermes few-shot eki ise SADECE aktif vLLM
+    `tool_call_parser` "hermes" iken (ör. Qwen2.5-Coder emniyet kemeri)
+    eklenir — `qwen3_coder` gibi native tool-calling parser'larında asla
+    eklenmez (bkz. yukarıdaki not, canlı A40 blocking bulgusu).
+    """
+    defn = AGENTS[role]
+    if defn.allowed_tool_roles and tool_call_parser == "hermes":
+        return defn.system_prompt + _HERMES_TOOL_CALL_FEWSHOT
+    return defn.system_prompt
+
 
 # Araştırmacı kuralı: deep_web_search/fetch_and_extract (web_tools, PR sonrası)
 # eklendikten sonra kod yazan/hata ayıklayan rollerin güncel olmayan bilgiye
