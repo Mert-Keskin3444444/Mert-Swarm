@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Cpu, HardDrive, RefreshCw, Activity, DollarSign, Sparkles, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Cpu, HardDrive, RefreshCw, Activity, DollarSign, Sparkles, CheckCircle2, AlertTriangle, Terminal } from "lucide-react";
 import ModelSelector from "./ModelSelector";
 
 function getApiKey() {
@@ -16,6 +16,23 @@ export default function RunPodPanel() {
   const [lessons, setLessons] = useState([]);
   const [auditRes, setAuditRes] = useState(null);
   const [auditing, setAuditing] = useState(false);
+  const [vllmLogs, setVllmLogs] = useState("");
+  const [logsLoading, setLogsLoading] = useState(false);
+
+  async function fetchVllmLogs() {
+    const key = getApiKey();
+    if (!key) return;
+    setLogsLoading(true);
+    try {
+      const res = await fetch("/api/vllm/logs?lines=60", { headers: { "x-api-key": key } });
+      if (res.ok) {
+        const data = await res.json();
+        setVllmLogs(data.logs || data.content || JSON.stringify(data, null, 2));
+      }
+    } catch { /* ignore */ } finally {
+      setLogsLoading(false);
+    }
+  }
 
   async function fetchLessons() {
     const key = getApiKey();
@@ -63,6 +80,7 @@ export default function RunPodPanel() {
   useEffect(() => {
     fetchHealth();
     fetchLessons();
+    fetchVllmLogs();
     const t = setInterval(fetchHealth, 8000);
     return () => clearInterval(t);
   }, []);
@@ -138,7 +156,7 @@ export default function RunPodPanel() {
       </div>
 
       {/* Faz 5: Otonom Evrim & Öz-Denetim */}
-      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 18 }}>
+      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 18, marginBottom: 24 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Sparkles size={16} color="var(--accent)" />
@@ -195,6 +213,30 @@ export default function RunPodPanel() {
             ))}
           </div>
         )}
+      </div>
+
+      {/* Canlı vLLM & Sunucu Konsolu */}
+      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Terminal size={15} color="var(--accent)" />
+            <h2 style={{ fontSize: 14, fontWeight: 700 }}>Canlı vLLM Konsolu</h2>
+          </div>
+          <button
+            onClick={fetchVllmLogs}
+            disabled={logsLoading}
+            style={{
+              display: "flex", alignItems: "center", gap: 5, padding: "5px 10px",
+              borderRadius: "var(--radius-sm)", border: "1px solid var(--border)",
+              background: "var(--bg-deep)", color: "var(--text-muted)", fontSize: 11, cursor: "pointer",
+            }}
+          >
+            <RefreshCw size={12} /> Logları Yenile
+          </button>
+        </div>
+        <pre style={{ margin: 0, fontSize: 11, maxHeight: 220, overflowY: "auto", background: "var(--bg-deep)" }}>
+          {vllmLogs || "Log bekleniyor..."}
+        </pre>
       </div>
     </div>
   );

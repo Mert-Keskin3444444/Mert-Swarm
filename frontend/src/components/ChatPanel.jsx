@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Send, Bot, User, Mic, MicOff, FileDown, Copy, Check, Pin, RotateCcw } from "lucide-react";
+import { Send, Bot, User, Mic, MicOff, FileDown, Copy, Check, Pin, RotateCcw, Paperclip, X, Zap } from "lucide-react";
 import ModelSelector from "./ModelSelector";
 import MarkdownMessage from "./MarkdownMessage";
 
@@ -32,12 +32,28 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
 
   const [input, setInput] = useState("");
   const [role,  setRole]  = useState("koordinator");
+  const [swarmMode, setSwarmMode] = useState(false);
+  const [attachments, setAttachments] = useState([]); // [{ name, content }]
+  const [dragOver, setDragOver] = useState(false);
   const [listening, setListening] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(-1);
   const [pinnedIdx, setPinnedIdx] = useState(-1);
   const bottomRef  = useRef(null);
   const prevStream = useRef(false);
   const recogRef   = useRef(null);
+  const fileRef    = useRef(null);
+
+  async function addFiles(fileList) {
+    const items = [];
+    for (const file of Array.from(fileList || []).slice(0, 5)) {
+      if (file.size > 65000) continue;
+      try {
+        const text = await file.text();
+        items.push({ name: file.name, content: text });
+      } catch { /* ignore */ }
+    }
+    if (items.length) setAttachments((prev) => [...prev, ...items].slice(0, 5));
+  }
 
   function copyMsg(idx, text) {
     navigator.clipboard?.writeText(text).then(() => {
@@ -113,10 +129,23 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior:"smooth" }); }, [messages, streamBuffer]);
 
   const send = () => {
-    if (!input.trim() || !connected) return;
-    setMessages(p => [...p, { role:"user", content:input }]);
-    onSend(role, input);
+    if ((!input.trim() && attachments.length === 0) || !connected) return;
+    let displayMsg = input.trim();
+    let payloadMsg = displayMsg;
+    if (attachments.length > 0) {
+      const filesBlock = attachments
+        .map((a) => `\n\n[DOSYA: ${a.name}]\n\`\`\`\n${a.content}\n\`\`\``)
+        .join("");
+      displayMsg = (displayMsg || "Ekli dosyaları incele:") + `\n📎 ${attachments.map((a) => a.name).join(", ")}`;
+      payloadMsg = (payloadMsg || "Ekli dosyaları incele:") + filesBlock;
+    }
+    if (swarmMode) {
+      payloadMsg = `[EKİP MODU AKTİF: Görevi planla, ilgili kodculara dağıt, test et ve kanıtlı raporla]\n\n${payloadMsg}`;
+    }
+    setMessages(p => [...p, { role:"user", content: displayMsg }]);
+    onSend(role, payloadMsg);
     setInput("");
+    setAttachments([]);
   };
 
   return (
@@ -201,23 +230,77 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
         <div ref={bottomRef}/>
       </div>
 
+      {/* Ekli Dosyalar */}
+      {attachments.length > 0 && (
+        <div style={{ display:"flex", flexWrap:"wrap", gap:6, padding:"8px 18px 0", background:"var(--bg-panel)", borderTop:"1px solid var(--border)" }}>
+          {attachments.map((a, idx) => (
+            <span key={idx} style={{
+              display:"inline-flex", alignItems:"center", gap:6, padding:"4px 8px",
+              borderRadius:99, background:"var(--bg-hover)", border:"1px solid var(--border)",
+              fontSize:11, color:"var(--text-main)",
+            }}>
+              <Paperclip size={11} color="var(--accent)"/> {a.name}
+              <button onClick={() => setAttachments((p) => p.filter((_, k) => k !== idx))} style={{
+                border:"none", background:"transparent", color:"var(--text-dim)", cursor:"pointer", display:"flex", padding:0,
+              }}>
+                <X size={11}/>
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* Input */}
-      <div style={{ borderTop:"1px solid var(--border)", padding:"14px 18px", display:"flex",
-        gap:10, alignItems:"flex-end", background:"var(--bg-panel)" }}>
-        <select value={role} onChange={e=>setRole(e.target.value)} style={{
-          background:"var(--bg-hover)", border:"1px solid var(--border)", color:"var(--text-muted)",
-          borderRadius:"var(--radius-sm)", padding:"8px 10px", fontSize:12, outline:"none",
-          cursor:"pointer", minWidth:110, alignSelf:"flex-end", marginBottom:2 }}>
-          {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-        </select>
+      <div
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); }}
+        style={{
+          borderTop: attachments.length ? "none" : "1px solid var(--border)",
+          padding:"14px 18px", display:"flex", gap:10, alignItems:"flex-end",
+          background: dragOver ? "var(--bg-hover)" : "var(--bg-panel)",
+          outline: dragOver ? "2px dashed var(--accent)" : "none",
+        }}
+      >
+        <input ref={fileRef} type="file" multiple accept=".py,.js,.jsx,.ts,.tsx,.json,.md,.txt,.log,.sh,.css,.html,.yml,.yaml"
+          style={{ display:"none" }} onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+        <div style={{ display:"flex", flexDirection:"column", gap:6, alignSelf:"flex-end" }}>
+          <button
+            onClick={() => setSwarmMode((v) => !v)}
+            title="Ekip Modu: 12 ajan planla-kodla-test et zinciriyle çalışır"
+            style={{
+              display:"flex", alignItems:"center", justifyContent:"center", gap:5, padding:"6px 10px",
+              borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
+              background: swarmMode ? "var(--accent-soft)" : "var(--bg-hover)",
+              color: swarmMode ? "#fff" : "var(--text-muted)", fontSize:11, fontWeight:600, cursor:"pointer",
+            }}
+          >
+            <Zap size={12}/> {swarmMode ? "Ekip: AÇIK" : "Ekip Modu"}
+          </button>
+          <select value={role} onChange={e=>setRole(e.target.value)} style={{
+            background:"var(--bg-hover)", border:"1px solid var(--border)", color:"var(--text-muted)",
+            borderRadius:"var(--radius-sm)", padding:"8px 10px", fontSize:12, outline:"none",
+            cursor:"pointer", minWidth:110 }}>
+            {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+          </select>
+        </div>
         <textarea value={input} onChange={e=>setInput(e.target.value)}
           onKeyDown={e=>{ if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();} }}
-          placeholder={connected?"Mesaj yaz…":"Bağlantı bekleniyor…"}
+          placeholder={connected ? (dragOver ? "Dosyayı buraya bırak…" : "Mesaj yaz veya dosya sürükle-bırak…") : "Bağlantı bekleniyor…"}
           rows={3} disabled={!connected||streaming}
           style={{ flex:1, background:"var(--bg-hover)", border:"1px solid var(--border)",
             color:"var(--text-main)", borderRadius:"var(--radius)", padding:"11px 14px",
             fontSize:13, fontFamily:"var(--font-ui)", resize:"none", outline:"none", lineHeight:1.5,
             transition:"border-color 0.15s var(--ease)" }}/>
+        <button onClick={() => fileRef.current?.click()} disabled={!connected||streaming}
+          title="Dosya ekle (kod/log/metin)"
+          style={{
+            background:"var(--bg-hover)", border:"1px solid var(--border)", color:"var(--text-muted)",
+            borderRadius:"50%", width:40, height:40, cursor:"pointer",
+            display:"flex", alignItems:"center", justifyContent:"center", alignSelf:"flex-end",
+          }}>
+          <Paperclip size={16}/>
+        </button>
         {SpeechRecognition && (
           <button onClick={toggleVoice} disabled={!connected||streaming}
             title={listening ? "Dinlemeyi durdur" : "Türkçe sesli komut"}
@@ -231,11 +314,11 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
             {listening ? <MicOff size={16}/> : <Mic size={16}/>}
           </button>
         )}
-        <button onClick={send} disabled={!input.trim()||!connected||streaming}
+        <button onClick={send} disabled={(!input.trim()&&attachments.length===0)||!connected||streaming}
           style={{ background:"var(--accent-soft)", border:"none", color:"#fff",
             borderRadius:"50%", width:40, height:40, cursor:"pointer",
             display:"flex", alignItems:"center", justifyContent:"center", alignSelf:"flex-end",
-            opacity:(!input.trim()||!connected||streaming)?0.4:1, boxShadow:"var(--shadow-sm)",
+            opacity:((!input.trim()&&attachments.length===0)||!connected||streaming)?0.4:1, boxShadow:"var(--shadow-sm)",
             transition:"opacity 0.15s var(--ease)" }}>
           <Send size={16}/>
         </button>
