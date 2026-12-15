@@ -8,8 +8,10 @@ rebinding'e karşı tam koruma değildir, ama temel SSRF yüzeyini kapatır).
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
+import os
 import re
 import socket
 from urllib.parse import urlparse
@@ -151,6 +153,238 @@ async def web_search(query: str, max_results: int = 5) -> ToolResult:
     if not lines:
         return ToolResult(True, "Sonuç bulunamadı.")
     return ToolResult(True, "\n\n".join(lines))
+
+
+# Opsiyonel SearXNG fallback — boşsa devre dışı (anahtarsız kalma gereği: kendi
+# barındırdığın bir SearXNG instance'ı varsa URL'sini buraya ver).
+_SEARXNG_BASE_URL = os.getenv("MERT_SWARM_SEARXNG_URL", "").rstrip("/")
+_DEEP_SEARCH_USER_AGENT = "Mozilla/5.0 (compatible; MertSwarmBot/1.0)"
+
+
+async def _safe_get(url: str, params: dict | None = None, headers: dict | None = None) -> ToolResult:
+    """`http_request` üzerinden GET yapar — SSRF korumasını (_validate_url +
+    her redirect hop'unda yeniden doğrulama) deep_web_search/fetch_and_extract
+    de dahil HER çıkış isteğiyle paylaşır. Kendi httpx client'ını açıp bu
+    korumayı atlamaz (Y2/KK gereği)."""
+    full_url = str(httpx.URL(url, params=params)) if params else url
+    return await http_request("GET", full_url, headers=headers)
+
+
+def _http_request_body(result: ToolResult) -> str:
+    """http_request'in "HTTP <kod>\\n<gövde>" formatından sadece gövdeyi döner."""
+    return result.output.split("\n", 1)[1] if "\n" in result.output else result.output
+
+
+async def _search_duckduckgo(query: str, limit: int) -> list[dict]:
+    result = await _safe_get(
+        "https://duckduckgo.com/html/",
+        params={"q": query},
+        headers={"User-Agent": _DEEP_SEARCH_USER_AGENT},
+    )
+    if not result.ok:
+        return []
+    body = _http_request_body(result)
+    raw_results = re.findall(
+        r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', body, flags=re.DOTALL
+    )
+    items = []
+    for href, title in raw_results[:limit]:
+        clean_title = re.sub(r"<[^>]+>", "", title).strip()
+        if not clean_title:
+            continue
+        items.append({"source": "duckduckgo", "title": clean_title, "url": href, "snippet": None})
+    return items
+
+
+async def _search_github_repos(query: str, limit: int) -> list[dict]:
+    result = await _safe_get(
+        "https://api.github.com/search/repositories",
+        params={"q": query, "per_page": min(max(limit, 1), 10)},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": _DEEP_SEARCH_USER_AGENT},
+    )
+    if not result.ok:
+        return []
+    try:
+        data = json.loads(_http_request_body(result))
+    except (ValueError, TypeError):
+        return []
+    items = []
+    for item in data.get("items", [])[:limit]:
+        items.append({
+            "source": "github_repo",
+            "title": item.get("full_name", ""),
+            "url": item.get("html_url", ""),
+            "snippet": item.get("description"),
+        })
+    return items
+
+
+async def _search_github_code(query: str, limit: int) -> list[dict]:
+    """GitHub code search — anahtarsız istekler sıkı rate-limit'e (10/dk) tabi
+    ve bazen 401/403 ile reddedilebilir; bu durumda sessizce boş liste döner,
+    diğer kaynaklar etkilenmez."""
+    result = await _safe_get(
+        "https://api.github.com/search/code",
+        params={"q": query, "per_page": min(max(limit, 1), 10)},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": _DEEP_SEARCH_USER_AGENT},
+    )
+    if not result.ok:
+        return []
+    try:
+        data = json.loads(_http_request_body(result))
+    except (ValueError, TypeError):
+        return []
+    items = []
+    for item in data.get("items", [])[:limit]:
+        items.append({
+            "source": "github_code",
+            "title": item.get("path", ""),
+            "url": item.get("html_url", ""),
+            "snippet": (item.get("repository") or {}).get("full_name"),
+        })
+    return items
+
+
+async def _search_pypi(query: str) -> list[dict]:
+    """PyPI'de anahtarsız genel arama API'si yok — sorgu doğrudan bir paket
+    adı olabilir varsayımıyla tek paket lookup yapar, bulamazsa boş döner."""
+    name = query.strip().split()[0] if query.strip() else ""
+    if not name:
+        return []
+    result = await _safe_get(f"https://pypi.org/pypi/{name}/json")
+    if not result.ok:
+        return []
+    try:
+        data = json.loads(_http_request_body(result))
+    except (ValueError, TypeError):
+        return []
+    info = data.get("info", {})
+    if not info:
+        return []
+    return [{
+        "source": "pypi",
+        "title": f"{info.get('name', name)} {info.get('version', '')}".strip(),
+        "url": info.get("project_url") or f"https://pypi.org/project/{name}/",
+        "snippet": info.get("summary"),
+    }]
+
+
+async def _search_npm(query: str, limit: int) -> list[dict]:
+    result = await _safe_get(
+        "https://registry.npmjs.org/-/v1/search",
+        params={"text": query, "size": min(max(limit, 1), 10)},
+    )
+    if not result.ok:
+        return []
+    try:
+        data = json.loads(_http_request_body(result))
+    except (ValueError, TypeError):
+        return []
+    items = []
+    for obj in data.get("objects", [])[:limit]:
+        pkg = obj.get("package", {})
+        items.append({
+            "source": "npm",
+            "title": f"{pkg.get('name', '')} {pkg.get('version', '')}".strip(),
+            "url": pkg.get("links", {}).get("npm") or f"https://www.npmjs.com/package/{pkg.get('name', '')}",
+            "snippet": pkg.get("description"),
+        })
+    return items
+
+
+async def _search_searxng(query: str, limit: int) -> list[dict]:
+    if not _SEARXNG_BASE_URL:
+        return []
+    result = await _safe_get(
+        f"{_SEARXNG_BASE_URL}/search",
+        params={"q": query, "format": "json"},
+    )
+    if not result.ok:
+        return []
+    try:
+        data = json.loads(_http_request_body(result))
+    except (ValueError, TypeError):
+        return []
+    items = []
+    for item in data.get("results", [])[:limit]:
+        items.append({
+            "source": "searxng",
+            "title": item.get("title", ""),
+            "url": item.get("url", ""),
+            "snippet": item.get("content"),
+        })
+    return items
+
+
+async def deep_web_search(query: str, max_results: int = 10) -> ToolResult:
+    """Anahtarsız, çoklu-kaynak derin web araması: DuckDuckGo (genel web) +
+    GitHub (repo + code search) + PyPI/npm (paket bilgisi) + opsiyonel SearXNG
+    fallback (MERT_SWARM_SEARXNG_URL ayarlıysa). Tüm istekler `http_request`
+    üzerinden geçer, dolayısıyla mevcut SSRF/redirect korumasını paylaşır.
+
+    Bir kütüphane sürümü, API parametresi veya eğitim kesme tarihinden sonra
+    değişmiş olabilecek herhangi bir teknik gerçek hakkında emin değilsen
+    tahmin etme — bunu çağır.
+    """
+    if not query.strip():
+        return ToolResult(False, "Boş sorgu.", 400)
+    limit = max(1, min(max_results, 25))
+    per_source = max(1, limit // 3 or 1)
+
+    tasks = [
+        _search_duckduckgo(query, per_source * 2),
+        _search_github_repos(query, per_source),
+        _search_github_code(query, per_source),
+        _search_pypi(query),
+        _search_npm(query, per_source),
+        _search_searxng(query, per_source),
+    ]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    combined: list[dict] = []
+    for r in results:
+        if isinstance(r, Exception):
+            continue
+        combined.extend(r)
+
+    if not combined:
+        return ToolResult(True, json.dumps({"query": query, "results": []}, ensure_ascii=False))
+    return ToolResult(
+        True,
+        json.dumps({"query": query, "results": combined[:limit]}, ensure_ascii=False),
+    )
+
+
+async def fetch_and_extract(urls: list[str]) -> ToolResult:
+    """Birden fazla URL'yi (en fazla 5) `asyncio.gather` ile paralel çeker ve
+    her biri için `fetch_url` ile temiz metin çıkarır (HTML/script/style
+    temizlenmiş). `fetch_url` zaten `http_request` üzerinden SSRF korumalı
+    geçtiği için burada ek bir httpx client açılmaz — aynı koruma paylaşılır.
+    Sonuçlar sadece bellekte tutulur, diske yazılmaz.
+    """
+    if not urls:
+        return ToolResult(False, "En az bir URL gerekli.", 400)
+    limited = urls[:5]
+    fetched = await asyncio.gather(
+        *(fetch_url(u) for u in limited), return_exceptions=True
+    )
+
+    pages = []
+    all_ok = True
+    for u, r in zip(limited, fetched):
+        if isinstance(r, Exception):
+            pages.append({"url": u, "ok": False, "content": None, "error": str(r)})
+            all_ok = False
+            continue
+        pages.append({
+            "url": u,
+            "ok": r.ok,
+            "content": r.output if r.ok else None,
+            "error": None if r.ok else r.output,
+        })
+        if not r.ok:
+            all_ok = False
+    return ToolResult(all_ok, json.dumps({"pages": pages}, ensure_ascii=False))
 
 
 async def browser_preview(
@@ -298,6 +532,60 @@ def register_tools() -> None:
             },
         },
         handler=fetch_url,
+        allowed_roles=read_only_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="deep_web_search",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "deep_web_search",
+                "description": (
+                    "Search the web across multiple keyless sources (DuckDuckGo, GitHub "
+                    "code/repos, PyPI/npm registries, optional SearXNG) for current, "
+                    "authoritative info. Use whenever unsure about a library version, "
+                    "API parameter, or error message — never guess."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "max_results": {"type": "integer", "default": 10},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        handler=deep_web_search,
+        allowed_roles=read_only_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="fetch_and_extract",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "fetch_and_extract",
+                "description": (
+                    "Fetch 1-5 URLs in parallel and extract clean text + code blocks "
+                    "(e.g. official docs). Only pass URLs from deep_web_search or "
+                    "already-known-safe; SSRF protections apply automatically."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "urls": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "maxItems": 5,
+                        },
+                    },
+                    "required": ["urls"],
+                },
+            },
+        },
+        handler=fetch_and_extract,
         allowed_roles=read_only_roles,
         requires_worktree=False,
     ))
