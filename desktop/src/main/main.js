@@ -200,12 +200,36 @@ function createMainWindow(url) {
   checkForUpdatesQuietly();
   mainWindow = new BrowserWindow({
     width: 1400, height: 900, minWidth: 1024, minHeight: 600,
-    backgroundColor: "#0d1117",
+    backgroundColor: "#090b10",
     titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#161b22", symbolColor: "#8b949e", height: 32 },
+    titleBarOverlay: { color: "#0f1219", symbolColor: "#94a3b8", height: 32 },
     webPreferences: { nodeIntegration: false, contextIsolation: true,
       preload: path.join(__dirname, "preload.js") },
     show: false,
+  });
+  let loadRetries = 0;
+  let blankRetries = 0;
+  mainWindow.webContents.on("did-fail-load", (_e, code) => {
+    if (code === -3 || loadRetries >= 3) return;
+    loadRetries += 1;
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(url);
+    }, 1500);
+  });
+  mainWindow.webContents.on("did-finish-load", () => {
+    if (blankRetries >= 2) return;
+    setTimeout(async () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      try {
+        const empty = await mainWindow.webContents.executeJavaScript(
+          "!(document.getElementById('root') && document.getElementById('root').childElementCount > 0)"
+        );
+        if (empty && blankRetries < 2) {
+          blankRetries += 1;
+          mainWindow.webContents.reloadIgnoringCache();
+        }
+      } catch { /* ignore */ }
+    }, 1200);
   });
   mainWindow.loadURL(url);
   mainWindow.once("ready-to-show", () => {
