@@ -4,9 +4,20 @@ Her fonksiyon, aldığı göreli yolu worktree_root'a göre çözer ve
 Path.relative_to() ile gerçek bir alt yol olduğunu doğrular (prefix-bypass
 ve ".." ile dışarı çıkma denemeleri dahil). Sandbox dışına çıkan her istek
 reddedilir.
+
+worktree_root=None: kendi worktree'si olmayan roller (GM, Y1, Y2, KK,
+Araştırmacı) salt-okunur fonksiyonları (list_files/glob_search/grep_search/
+read_file) worktree_root enjekte edilmeden çağırabilir — bu durumda
+_DEFAULT_READONLY_ROOT (tüm ajan worktree'lerinin bulunduğu ortak kök)
+kullanılır, böylece denetim amaçlı okuma mümkün olur. Mutasyon içeren
+fonksiyonlar (create_project_dir/write_file/edit_file/move_or_copy/
+delete_file) worktree_root=None ile çağrılırsa, Path(None) ile çökmek veya
+registry'nin genel TypeError yakalayıcısından yanıltıcı bir "Geçersiz
+argümanlar" hatası döndürmek yerine, net bir ToolResult hatası döner.
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -14,6 +25,17 @@ from pathlib import Path
 from backend.tools.sandbox import ToolResult, _is_within
 
 _DENIED = "Erişim reddedildi: worktree dışı yol."
+_NO_WORKTREE = (
+    "Bu araç bir worktree'ye yazar; bu rolün worktree'si yok, bu yüzden "
+    "çalıştırılamaz."
+)
+
+# Kendi worktree'si olmayan rollerin (GM/Y1/Y2/KK/Araştırmacı) salt-okunur
+# fs_tools fonksiyonlarıyla tüm ajan worktree'lerini denetim amaçlı
+# tarayabilmesi için ortak varsayılan kök. engine.py'deki WORKTREES_BASE ile
+# aynı ortam değişkenini okur (import döngüsünden kaçınmak için burada ayrıca
+# tanımlanır, tek kaynak ortam değişkenidir).
+_DEFAULT_READONLY_ROOT = os.getenv("MERT_SWARM_WORKTREES_BASE", "/workspace/worktrees")
 
 
 def _resolve(path: str, worktree_root: str) -> tuple[Path, Path] | None:
@@ -25,8 +47,15 @@ def _resolve(path: str, worktree_root: str) -> tuple[Path, Path] | None:
     return root, target
 
 
-async def create_project_dir(path: str, worktree_root: str) -> ToolResult:
+def _effective_readonly_root(worktree_root: str | None) -> str:
+    """Salt-okunur fonksiyonlar için: worktree_root verilmemişse ortak denetim kökü."""
+    return worktree_root if worktree_root is not None else _DEFAULT_READONLY_ROOT
+
+
+async def create_project_dir(path: str, worktree_root: str | None) -> ToolResult:
     """Worktree içinde (gerekirse ara dizinlerle birlikte) dizin oluşturur."""
+    if worktree_root is None:
+        return ToolResult(False, _NO_WORKTREE, 400)
     resolved = _resolve(path, worktree_root)
     if resolved is None:
         return ToolResult(False, _DENIED, 1)
@@ -38,9 +67,15 @@ async def create_project_dir(path: str, worktree_root: str) -> ToolResult:
         return ToolResult(False, str(e), 1)
 
 
-async def list_files(path: str, worktree_root: str, recursive: bool = False) -> ToolResult:
-    """Dizin içeriğini listeler. recursive=True ise alt dizinleri de tarar."""
-    resolved = _resolve(path, worktree_root)
+async def list_files(
+    path: str, worktree_root: str | None, recursive: bool = False
+) -> ToolResult:
+    """Dizin içeriğini listeler. recursive=True ise alt dizinleri de tarar.
+
+    worktree_root=None ise (worktree'si olmayan denetim rolleri) ortak
+    _DEFAULT_READONLY_ROOT kullanılır.
+    """
+    resolved = _resolve(path, _effective_readonly_root(worktree_root))
     if resolved is None:
         return ToolResult(False, _DENIED, 1)
     root, target = resolved
@@ -59,11 +94,16 @@ async def list_files(path: str, worktree_root: str, recursive: bool = False) -> 
     return ToolResult(True, "\n".join(lines))
 
 
-async def glob_search(pattern: str, worktree_root: str) -> ToolResult:
-    """Glob desenine uyan yolları worktree köküne göre listeler."""
-    root = Path(worktree_root).resolve()
+async def glob_search(pattern: str, worktree_root: str | None) -> ToolResult:
+    """Glob desenine uyan yolları worktree köküne göre listeler.
+
+    worktree_root=None ise (worktree'si olmayan denetim rolleri) ortak
+    _DEFAULT_READONLY_ROOT kullanılır.
+    """
+    effective_root = _effective_readonly_root(worktree_root)
+    root = Path(effective_root).resolve()
     if not root.exists():
-        return ToolResult(False, f"Kök dizin bulunamadı: {worktree_root}", 1)
+        return ToolResult(False, f"Kök dizin bulunamadı: {effective_root}", 1)
     try:
         matches = sorted(root.glob(pattern))
     except (ValueError, NotImplementedError) as e:
@@ -82,12 +122,16 @@ _MAX_GREP_RESULTS = 200
 
 async def grep_search(
     pattern: str,
-    worktree_root: str,
+    worktree_root: str | None,
     path: str = ".",
     max_results: int = _MAX_GREP_RESULTS,
 ) -> ToolResult:
-    """path altındaki metin dosyalarında regex araması yapar (worktree_root sandbox'lı)."""
-    resolved = _resolve(path, worktree_root)
+    """path altındaki metin dosyalarında regex araması yapar (worktree_root sandbox'lı).
+
+    worktree_root=None ise (worktree'si olmayan denetim rolleri) ortak
+    _DEFAULT_READONLY_ROOT kullanılır.
+    """
+    resolved = _resolve(path, _effective_readonly_root(worktree_root))
     if resolved is None:
         return ToolResult(False, _DENIED, 1)
     root, target = resolved
@@ -118,12 +162,16 @@ async def grep_search(
 
 async def read_file(
     path: str,
-    worktree_root: str,
+    worktree_root: str | None,
     start_line: int | None = None,
     end_line: int | None = None,
 ) -> ToolResult:
-    """Dosyayı okur; start_line/end_line verilirse 1-indeksli kapsayıcı aralığı döner."""
-    resolved = _resolve(path, worktree_root)
+    """Dosyayı okur; start_line/end_line verilirse 1-indeksli kapsayıcı aralığı döner.
+
+    worktree_root=None ise (worktree'si olmayan denetim rolleri) ortak
+    _DEFAULT_READONLY_ROOT kullanılır.
+    """
+    resolved = _resolve(path, _effective_readonly_root(worktree_root))
     if resolved is None:
         return ToolResult(False, _DENIED, 1)
     _, target = resolved
@@ -143,8 +191,10 @@ async def read_file(
     return ToolResult(True, "".join(lines[start:end]))
 
 
-async def write_file(path: str, content: str, worktree_root: str) -> ToolResult:
+async def write_file(path: str, content: str, worktree_root: str | None) -> ToolResult:
     """Atomik yazım: önce .tmp'ye yaz, sonra rename."""
+    if worktree_root is None:
+        return ToolResult(False, _NO_WORKTREE, 400)
     resolved = _resolve(path, worktree_root)
     if resolved is None:
         return ToolResult(False, _DENIED, 1)
@@ -165,7 +215,7 @@ async def edit_file(
     path: str,
     old_text: str,
     new_text: str,
-    worktree_root: str,
+    worktree_root: str | None,
     replace_all: bool = False,
 ) -> ToolResult:
     """Hedefli yama: old_text'i new_text ile değiştirir, atomik yazar.
@@ -173,6 +223,8 @@ async def edit_file(
     replace_all=False iken old_text dosyada tam olarak bir kez geçmelidir;
     aksi halde (0 veya >1 eşleşme) işlem reddedilir.
     """
+    if worktree_root is None:
+        return ToolResult(False, _NO_WORKTREE, 400)
     resolved = _resolve(path, worktree_root)
     if resolved is None:
         return ToolResult(False, _DENIED, 1)
@@ -207,9 +259,11 @@ async def edit_file(
 
 
 async def move_or_copy(
-    src: str, dst: str, worktree_root: str, mode: str = "move"
+    src: str, dst: str, worktree_root: str | None, mode: str = "move"
 ) -> ToolResult:
     """src'yi dst'ye taşır veya kopyalar. mode: 'move' | 'copy'."""
+    if worktree_root is None:
+        return ToolResult(False, _NO_WORKTREE, 400)
     if mode not in ("move", "copy"):
         return ToolResult(False, f"Geçersiz mod: {mode}", 1)
     src_resolved = _resolve(src, worktree_root)
@@ -234,8 +288,10 @@ async def move_or_copy(
         return ToolResult(False, str(e), 1)
 
 
-async def delete_file(path: str, worktree_root: str) -> ToolResult:
+async def delete_file(path: str, worktree_root: str | None) -> ToolResult:
     """Dosyayı veya dizini (recursive) siler. Worktree kökünün kendisi silinemez."""
+    if worktree_root is None:
+        return ToolResult(False, _NO_WORKTREE, 400)
     resolved = _resolve(path, worktree_root)
     if resolved is None:
         return ToolResult(False, _DENIED, 1)
