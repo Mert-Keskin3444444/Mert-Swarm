@@ -16,7 +16,7 @@ const { ensurePodRunning, stopPod } = require("./runpod_manager");
 // Kullanıcı hiçbir şey yapmaz: açılışta ve her 10 dk'da bir kontrol edilir,
 // yeni sürüm varsa indirilir ve uygulama kendini yeniden başlatıp günceller.
 autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = false;
+autoUpdater.autoInstallOnAppQuit = true;
 autoUpdater.logger = console;
 
 function checkForUpdatesQuietly() {
