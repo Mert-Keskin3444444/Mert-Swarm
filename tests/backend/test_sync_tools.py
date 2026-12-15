@@ -89,3 +89,28 @@ async def test_read_project_file_b64_too_large_rejected(tmp_project):
     result = await read_project_file_b64("big.bin", tmp_project)
     assert not result.ok
     assert result.exit_code == 413
+
+
+@pytest.mark.asyncio
+async def test_list_project_files_excludes_secret_filenames(tmp_project):
+    (Path(tmp_project) / ".env").write_text("MERT_SWARM_API_KEY=sirri\n")
+    (Path(tmp_project) / "id_rsa").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+    (Path(tmp_project) / "cert.pem").write_text("-----BEGIN CERTIFICATE-----\n")
+    (Path(tmp_project) / "secrets.json").write_text("{}\n")
+
+    result = await list_project_files(tmp_project)
+    assert result.ok
+    files = result.output.split("\n")
+    assert ".env" not in files
+    assert "id_rsa" not in files
+    assert "cert.pem" not in files
+    assert "secrets.json" not in files
+    assert "README.md" in files
+
+
+@pytest.mark.asyncio
+async def test_read_project_file_b64_rejects_secret_filename(tmp_project):
+    (Path(tmp_project) / ".env").write_text("MERT_SWARM_API_KEY=sirri\n")
+    result = await read_project_file_b64(".env", tmp_project)
+    assert not result.ok
+    assert result.exit_code == 403

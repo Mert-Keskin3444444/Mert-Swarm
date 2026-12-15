@@ -8,6 +8,7 @@ dosyada (desktop/src/main/sync_guard.js) uygular — iki dil arasında kod
 paylaşılamayacağı için mantık birebir mirror'lanır, farklı yazılmaz.
 """
 import base64
+import fnmatch
 from pathlib import Path
 
 from backend.tools.sandbox import ToolResult, _is_within
@@ -18,6 +19,15 @@ _EXCLUDED_DIR_NAMES = {
     "dist", "release", ".pytest_cache", ".ruff_cache",
 }
 
+# Secret içerebilecek dosya adı/uzantı kalıpları — KK bulgusu: .env gibi
+# dosyalar MERT_SWARM_API_KEY/RUNPOD_API_KEY/GITHUB_RELEASE_TOKEN
+# içerebileceğinden PC'ye senkronize edilmez/okunamaz.
+_EXCLUDED_FILE_PATTERNS = (
+    ".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12",
+    "*_rsa", "*_dsa", "*_ecdsa", "*_ed25519",
+    "*.secret", "secrets.json", "credentials.json",
+)
+
 # İndirilen dosyalar için üst sınır (tek bir dosyanın base64 şişmesini de
 # hesaba katarak RunPod<->PC arası aşırı büyük transferleri engeller).
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -25,7 +35,10 @@ MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 def _is_excluded(path: Path, root: Path) -> bool:
     rel_parts = path.relative_to(root).parts
-    return bool(_EXCLUDED_DIR_NAMES & set(rel_parts))
+    if _EXCLUDED_DIR_NAMES & set(rel_parts):
+        return True
+    name = path.name
+    return any(fnmatch.fnmatch(name, pattern) for pattern in _EXCLUDED_FILE_PATTERNS)
 
 
 async def list_project_files(worktree_root: str) -> ToolResult:
@@ -51,6 +64,8 @@ async def read_project_file_b64(path: str, worktree_root: str) -> ToolResult:
     target = (root / path).resolve()
     if not _is_within(target, root):
         return ToolResult(False, "Erişim reddedildi: proje kökü dışı yol.", 403)
+    if _is_excluded(target, root):
+        return ToolResult(False, f"Erişim reddedildi: hariç tutulan dosya: {path}", 403)
     if not target.is_file():
         return ToolResult(False, f"Dosya bulunamadı: {path}", 404)
     size = target.stat().st_size
