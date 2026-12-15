@@ -262,19 +262,33 @@ Assistant:
 If you need to call multiple tools, emit multiple separate `<tool_call>` blocks, one after another, each with its own tags. Never wrap the JSON in a code block, never use `<tools>` tags, and never put arguments as a JSON string — arguments must be a raw JSON object inside the tag.
 """
 
+def _load_recent_lessons(limit: int = 6) -> str:
+    """Kalıcı ajan hafızasından (kind='lesson') son öğrenilen dersleri okur."""
+    try:
+        from backend.tools.memory_tools import get_recent_lessons_sync
+
+        return get_recent_lessons_sync(limit=limit)
+    except Exception:  # noqa: BLE001 — hafıza okunamazsa prompt üretimini asla bozma
+        return ""
+
+
 def system_prompt_for(role: AgentRole, tool_call_parser: str) -> str:
     """Bir ajanın efektif (aktif modele göre) sistem promptu.
 
-    `AGENTS[role].system_prompt` (zaten araştırma kuralını içerir) model-
-    bağımsız sabit kısımdır; hermes few-shot eki ise SADECE aktif vLLM
+    `AGENTS[role].system_prompt` (zaten araştırma ve self-heal kuralını içerir)
+    model-bağımsız sabit kısımdır; hermes few-shot eki ise SADECE aktif vLLM
     `tool_call_parser` "hermes" iken (ör. Qwen2.5-Coder emniyet kemeri)
     eklenir — `qwen3_coder` gibi native tool-calling parser'larında asla
     eklenmez (bkz. yukarıdaki not, canlı A40 blocking bulgusu).
     """
     defn = AGENTS[role]
+    prompt = defn.system_prompt
+    lessons = _load_recent_lessons(limit=6)
+    if lessons:
+        prompt += f"\n\n[ÖĞRENİLMİŞ DERSLER — AYNI HATALARI TEKRARLAMA]\n{lessons}\n"
     if defn.allowed_tool_roles and tool_call_parser == "hermes":
-        return defn.system_prompt + _HERMES_TOOL_CALL_FEWSHOT
-    return defn.system_prompt
+        return prompt + _HERMES_TOOL_CALL_FEWSHOT
+    return prompt
 
 
 # Araştırmacı kuralı: deep_web_search/fetch_and_extract (web_tools, PR sonrası)
@@ -285,11 +299,26 @@ _RESEARCH_RULE = """
 ARAŞTIRMA KURALI (ZORUNLU): Bir kütüphane/paket sürümü, API parametresi, hata mesajı veya eğitim kesme tarihinden sonra değişmiş olabilecek herhangi bir teknik gerçek hakkında emin değilsen, ASLA tahmin/halüsinasyon yapma. Önce deep_web_search(query, max_results=10) ile güncel kaynağı bul, en alakalı 3-5 sonuçtan resmi dokümantasyonu fetch_and_extract(urls) ile çek ve doğrula, ancak ondan sonra kaynağı referans göstererek cevap ver veya kod yaz. "Büyük ihtimalle böyledir" diyerek koda geçmek yasaktır.
 """
 
+# Faz 5 — Self-Heal & Episodik Öğrenme Kuralı:
+# Qwen3-Coder-30B-A3B'yi tek seferlik tahmin makinesinden gerçek mühendise çeviren döngü.
+_SELF_HEAL_RULE = """
+
+SELF-HEAL VE ÖĞRENME KURALI (FAZ 5 — ZORUNLU):
+1. Bir dosya yazdıktan veya düzenledikten sonra ASLA "tamam oldu" deyip bırakma — mutlaka ilgili testi, linter'ı veya syntax kontrolünü çalıştır; hata çıkarsa kullanıcıya dönmeden KENDİN düzelt (Self-Heal).
+2. Kritik bir bug veya kök neden çözdüğünde `save_memory(content="<kısa kök neden ve çözüm>", kind="lesson")` ile kalıcı hafızaya 1 cümle ders kaydet ki bir sonraki görevde aynı hatayı tekrarlama.
+"""
+
 _RESEARCH_RULE_ROLES = frozenset({
     AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4, AgentRole.DEBUGGER,
+})
+
+_SELF_HEAL_ROLES = frozenset({
+    AgentRole.COORDINATOR, AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4, AgentRole.DEBUGGER,
 })
 
 for _defn in AGENTS.values():
     if _defn.role in _RESEARCH_RULE_ROLES:
         _defn.system_prompt += _RESEARCH_RULE
+    if _defn.role in _SELF_HEAL_ROLES:
+        _defn.system_prompt += _SELF_HEAL_RULE
 del _defn

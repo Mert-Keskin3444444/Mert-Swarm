@@ -119,6 +119,25 @@ engine: SwarmEngine | None = None
 # sunabilir, true olunca sohbete geçebilir.
 _vllm_ready = False
 
+
+async def _wait_for_vllm_ready(timeout_sec: float = 180.0) -> bool:
+    """vLLM /health 200 dönene kadar bekle (soğuk başlangıç kuyruğu)."""
+    if _vllm_ready:
+        return True
+    deadline = asyncio.get_running_loop().time() + timeout_sec
+    while asyncio.get_running_loop().time() < deadline:
+        if _vllm_ready:
+            return True
+        await asyncio.sleep(1.5)
+    return _vllm_ready
+
+
+def _is_vllm_connect_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return isinstance(exc, (httpx.ConnectError, ConnectionRefusedError)) or (
+        "all connection attempts failed" in msg or "connection refused" in msg
+    )
+
 # Soğuk başlangıç profiling (Mert'in talebi, 2026-12-15): baslat.sh ve
 # start_vllm_a40.sh kendi aşamalarını bu dosyaya yazıyor; vLLM'in GERÇEKTEN
 # hazır olduğu an (/health ilk kez 200 döndüğünde) tek doğrulanmış "bitiş"
@@ -255,7 +274,19 @@ async def chat(req: ChatRequest, x_api_key: str | None = Header(default=None)):
     except ValueError:
         role = AgentRole.COORDINATOR
     try:
-        reply = await engine.dispatch(role, req.message)
+        try:
+            reply = await engine.dispatch(role, req.message)
+        except Exception as exc:
+            if not _vllm_ready and _is_vllm_connect_error(exc):
+                ready = await _wait_for_vllm_ready(timeout_sec=180.0)
+                if not ready:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="vLLM henüz GPU'ya yüklenemedi, lütfen 1 dakika sonra tekrar deneyin.",
+                    ) from exc
+                reply = await engine.dispatch(role, req.message)
+            else:
+                raise
     except TimeoutError as exc:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
@@ -343,9 +374,22 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                 await websocket.send_json({"type": "stream_start", "role": role.value})
                 full = ""
                 try:
-                    async for chunk in engine.stream_dispatch(role, msg["message"]):
-                        full += chunk
-                        await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+                    try:
+                        async for chunk in engine.stream_dispatch(role, msg["message"]):
+                            full += chunk
+                            await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+                    except Exception as exc:
+                        if not full and not _vllm_ready and _is_vllm_connect_error(exc):
+                            wait_notice = "⏳ vLLM GPU'ya yükleniyor — hazır olduğu an yanıtın otomatik gelecek...\n\n"
+                            await websocket.send_json({"type": "stream_chunk", "chunk": wait_notice})
+                            ready = await _wait_for_vllm_ready(timeout_sec=180.0)
+                            if not ready:
+                                raise RuntimeError("vLLM 3 dakika içinde hazır olmadı, lütfen tekrar deneyin.") from exc
+                            async for chunk in engine.stream_dispatch(role, msg["message"]):
+                                full += chunk
+                                await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+                        else:
+                            raise
                 except TimeoutError:
                     await websocket.send_json({
                         "type": "error",

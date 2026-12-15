@@ -12,6 +12,7 @@ ayrıca path-traversal kontrolüne gerek yoktur.
 from __future__ import annotations
 
 import re
+import sqlite3
 import time
 from pathlib import Path
 
@@ -97,6 +98,28 @@ async def save_memory(agent: str, content: str, kind: str = "note") -> ToolResul
         return ToolResult(False, str(e), 1)
     finally:
         await db.close()
+
+
+def get_recent_lessons_sync(limit: int = 6) -> str:
+    """Kalıcı hafızadan en son kind='lesson' derslerini senkron okur (prompt enjeksiyonu için)."""
+    if not DB_PATH.exists():
+        return ""
+    conn = None
+    try:
+        conn = sqlite3.connect(str(DB_PATH), timeout=1.0)
+        cur = conn.execute(
+            "SELECT agent, content FROM memories WHERE kind = 'lesson' ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        rows = cur.fetchall()
+        if not rows:
+            return ""
+        return "\n".join(f"- [{agent}] {content}" for agent, content in rows)
+    except Exception:  # noqa: BLE001
+        return ""
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 async def search_memory(query: str, limit: int = 20) -> ToolResult:
