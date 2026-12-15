@@ -124,6 +124,35 @@ def test_remove_orphan_worktree_dirs_missing_base_returns_empty(tmp_path):
     assert cleanup.remove_orphan_worktree_dirs(tmp_path, tmp_path / "nope") == []
 
 
+def test_remove_orphan_worktree_dirs_refuses_when_base_equals_repo_root(tmp_path):
+    """Güvenlik: worktrees_base == repo_root ise hiçbir şey silinmemeli
+    (repo'nun kendi içeriğini "yetim" sanıp silme riski)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()  # git worktree olmayan, alakalı bir içerik
+
+    removed = cleanup.remove_orphan_worktree_dirs(repo, repo)
+
+    assert removed == []
+    assert (repo / "src").exists()
+
+
+def test_remove_orphan_worktree_dirs_refuses_when_base_is_ancestor_of_repo_root(tmp_path):
+    """Güvenlik: worktrees_base repo_root'u içeren bir üst dizinse (ör.
+    yanlışlıkla /workspace verilmesi) hiçbir şey silinmemeli — aksi halde
+    repo'nun yanındaki tamamen alakasız dizinler "yetim" sanılıp silinirdi."""
+    workspace = tmp_path / "workspace"
+    repo = workspace / "mert-swarm"
+    repo.mkdir(parents=True)
+    unrelated = workspace / "tools"  # git worktree'yle hiç ilgisi olmayan dizin
+    unrelated.mkdir()
+
+    removed = cleanup.remove_orphan_worktree_dirs(repo, workspace)
+
+    assert removed == []
+    assert unrelated.exists()
+
+
 def test_main_dry_run_runs_without_error(tmp_path, capsys):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

@@ -102,10 +102,17 @@ def remove_orphan_worktree_dirs(
     """worktrees_base altında duran ama `git worktree list`de artık kayıtlı
     olmayan (ör. worktree silinmiş ama dizin diskte kalmış) yetim dizinleri siler.
 
-    Güvenlik: worktrees_base repo_root ile aynı veya onun bir üst/alt dizini
-    DEĞİLSE işlem yapılmaz (yanlış yapılandırmayla repo'ya dokunulmasın diye).
+    Güvenlik: worktrees_base, repo_root'un kendisiyse veya onu içeren bir üst
+    dizinse işlem yapılmaz. Aksi halde worktrees_base.iterdir() repo_root'un
+    kendisini (ve/veya onun yanındaki, git worktree olmayan tamamen alakasız
+    dizinleri — ör. yanlışlıkla worktrees_base=/workspace verilirse tools/,
+    llm/ vb.) "kayıtsız" sayıp silebilirdi.
     """
     if not worktrees_base.exists() or not worktrees_base.is_dir():
+        return []
+    repo_root_r = repo_root.resolve()
+    worktrees_base_r = worktrees_base.resolve()
+    if repo_root_r == worktrees_base_r or worktrees_base_r in repo_root_r.parents:
         return []
     registered = _registered_worktree_paths(repo_root)
     removed = []
