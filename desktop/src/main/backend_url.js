@@ -35,4 +35,14 @@ function withApiKey(urlStr, apiKey) {
   return u.toString();
 }
 
-module.exports = { apiKeyFromUrl, backendUrl, withApiKey };
+// Mert'in canlı bulgusu: main.js'de `${url}/health` düz string birleştirmesi
+// kullanılıyordu — url (withApiKey ile üretilen connectUrl) bir ?api_key=...
+// sorgu dizisi taşıyorsa, bu ".../?api_key=xxx/health" gibi YANLIŞ bir path
+// üretip sürekli HTTP 404 döndürüyordu. healthUrl() aynı backendUrl()
+// mantığını kullanarak her zaman doğru host + "/health" path'ini üretir —
+// query string varsa (zararsızca) korunur, bozulmaz.
+function healthUrl(urlStr) {
+  return backendUrl(urlStr, "/health");
+}
+
+module.exports = { apiKeyFromUrl, backendUrl, withApiKey, healthUrl };

@@ -11,7 +11,7 @@ const crypto = require("crypto");
 const { autoUpdater } = require("electron-updater");
 const { ensurePodRunning, stopPod } = require("./runpod_manager");
 const { resolveSafe } = require("./sync_guard");
-const { apiKeyFromUrl, backendUrl: _backendUrl, withApiKey } = require("./backend_url");
+const { apiKeyFromUrl, backendUrl: urlWithPath, withApiKey, healthUrl } = require("./backend_url");
 
 // ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
 // Kullanıcı hiçbir şey yapmaz: açılışta ve her UPDATE_CHECK_INTERVAL_MS'de
@@ -90,9 +90,18 @@ let isQuitting  = false;
 // göremiyordu. net.fetch (Electron'un Chromium ağ yığınını ve Windows
 // sistem proxy ayarlarını kullanır) + her denemenin gerçek sonucunu
 // (HTTP durum kodu veya hata metni) döndüren bir sonuç nesnesiyle değiştirildi.
+//
+// İkinci canlı bulgu: `${url}/health` düz string birleştirmesi, url bir
+// ?api_key=... sorgu dizisi taşıyorsa (withApiKey ile üretilen connectUrl
+// tam olarak böyle) ".../?api_key=xxx/health" gibi YANLIŞ bir path üretip
+// sürekli HTTP 404 döndürüyordu. backend_url.js'deki (zaten var olan,
+// query string'i koruyarak path'i doğru yere ekleyen) `backendUrl()`
+// yardımcısı kullanılarak düzeltildi — /health hiçbir x-api-key kontrolü
+// yapmadığından (bkz. backend/api/app.py) sorgu dizisi zaten gereksiz,
+// ama yine de doğru host+path'e gitmesi garanti ediliyor.
 async function checkHealth(url, timeoutMs = 5000) {
   try {
-    const res = await net.fetch(`${url}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await net.fetch(healthUrl(url), { signal: AbortSignal.timeout(timeoutMs) });
     let body = null;
     try { body = await res.json(); } catch { /* JSON olmayan/boş gövde — statusCode yeterli */ }
     return { ok: res.status === 200, statusCode: res.status, body };
@@ -218,7 +227,7 @@ function createSetupWindow() {
 
 // ── Direkt URL bağlantısı (API key yok, pod zaten elle/harici yönetiliyor) ──
 async function connectDirectByUrl(url, setupWin) {
-  const healthy = await httpGet(`${url}/health`) || await httpGet(url);
+  const healthy = await httpGet(healthUrl(url)) || await httpGet(url);
   if (!healthy) {
     return { ok: false, error: "Sunucuya ulaşılamadı. Pod açık mı ve adres doğru mu kontrol et." };
   }
@@ -436,7 +445,7 @@ ipcMain.handle("save-project-to-folder", async (_event, folderArg) => {
   const rootAbs = path.resolve(targetFolder);
   try {
     fs.mkdirSync(rootAbs, { recursive: true });
-    const listing = await httpGetJson(_backendUrl(cfg.runpodUrl, "/api/project/files"));
+    const listing = await httpGetJson(urlWithPath(cfg.runpodUrl, "/api/project/files"));
     const files = Array.isArray(listing?.files) ? listing.files : [];
     let saved = 0;
     let skipped = 0;
@@ -445,7 +454,7 @@ ipcMain.handle("save-project-to-folder", async (_event, folderArg) => {
       if (!dest) { skipped++; continue; }
       let fileRes;
       try {
-        fileRes = await httpGetJson(_backendUrl(cfg.runpodUrl, `/api/project/file?path=${encodeURIComponent(relPath)}`));
+        fileRes = await httpGetJson(urlWithPath(cfg.runpodUrl, `/api/project/file?path=${encodeURIComponent(relPath)}`));
       } catch {
         skipped++;
         continue;
