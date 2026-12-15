@@ -12,7 +12,7 @@ const http   = require("http");
 const { autoUpdater } = require("electron-updater");
 const { ensurePodRunning, stopPod } = require("./runpod_manager");
 const { resolveSafe } = require("./sync_guard");
-const { apiKeyFromUrl, backendUrl: _backendUrl } = require("./backend_url");
+const { apiKeyFromUrl, backendUrl: _backendUrl, withApiKey } = require("./backend_url");
 
 // ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
 // Kullanıcı hiçbir şey yapmaz: açılışta ve her 10 dk'da bir kontrol edilir,
@@ -57,7 +57,7 @@ const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
 
 function loadConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); }
-  catch { return { runpodApiKey: "", volumeId: "esp5gmxb9r", podId: "", runpodUrl: "", stopOnClose: true }; }
+  catch { return { runpodApiKey: "", backendApiKey: "", volumeId: "esp5gmxb9r", podId: "", runpodUrl: "", stopOnClose: true }; }
 }
 function saveConfig(c) {
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
@@ -198,9 +198,10 @@ async function connectDirectByUrl(url, setupWin) {
   if (!healthy) {
     return { ok: false, error: "Sunucuya ulaşılamadı. Pod açık mı ve adres doğru mu kontrol et." };
   }
-  cfg.runpodUrl = url;
+  const connectUrl = withApiKey(url, cfg.backendApiKey);
+  cfg.runpodUrl = connectUrl;
   saveConfig(cfg);
-  createMainWindow(url);
+  createMainWindow(connectUrl);
   if (setupWin && !setupWin.isDestroyed()) setupWin.close();
   return { ok: true };
 }
@@ -219,7 +220,7 @@ async function autoWakeAndConnect(onRetry = false) {
         const healthy = await waitForHealth(runpodUrl);
         if (healthy) {
           sendLoadingStep("connect", true);
-          createMainWindow(runpodUrl);
+          createMainWindow(withApiKey(runpodUrl, cfg.backendApiKey));
           return;
         }
       } catch { /* aşağıda kurulum ekranına düşülecek */ }
@@ -254,13 +255,18 @@ async function autoWakeAndConnect(onRetry = false) {
 
     // Adım 3: Bağlan
     sendLoadingStep("connect");
+    if (!cfg.backendApiKey) {
+      sendLoadingStatus("⚠ Backend API Key ayarlı değil — Ayarlar'dan girmezsen bağlantı reddedilebilir.");
+      await new Promise(r => setTimeout(r, 1500));
+    }
     sendLoadingStatus("Bağlanıyor…");
-    cfg.runpodUrl = backendUrl;
+    const connectUrl = withApiKey(backendUrl, cfg.backendApiKey);
+    cfg.runpodUrl = connectUrl;
     saveConfig(cfg);
 
     await new Promise(r => setTimeout(r, 800));
     sendLoadingStep("connect", true);
-    createMainWindow(backendUrl);
+    createMainWindow(connectUrl);
 
   } catch (err) {
     sendLoadingError(err.message || String(err));
@@ -300,15 +306,30 @@ app.on("window-all-closed", () => {
 // ── IPC ─────────────────────────────────────────────────────────────────
 ipcMain.handle("get-config", () => ({
   ...cfg,
-  runpodApiKey: cfg.runpodApiKey ? "***" : "",  // token'ı renderer'a verme
+  runpodApiKey:  cfg.runpodApiKey  ? "***" : "",  // token'ları renderer'a verme
+  backendApiKey: cfg.backendApiKey ? "***" : "",
 }));
 
 ipcMain.handle("save-settings", (_, data) => {
   if (data.runpodApiKey && data.runpodApiKey !== "***") cfg.runpodApiKey = data.runpodApiKey;
+  let reconnectNeeded = false;
+  if (data.backendApiKey && data.backendApiKey !== "***") {
+    cfg.backendApiKey = data.backendApiKey;
+    if (cfg.runpodUrl) {
+      cfg.runpodUrl = withApiKey(cfg.runpodUrl, cfg.backendApiKey);
+      reconnectNeeded = true;
+    }
+  }
   if (data.volumeId)   cfg.volumeId   = data.volumeId;
   if (data.runpodUrl)  cfg.runpodUrl  = data.runpodUrl;
   if (typeof data.stopOnClose === "boolean") cfg.stopOnClose = data.stopOnClose;
   saveConfig(cfg);
+  // Ana pencere zaten açıksa, yeni anahtarın hemen etkili olması için
+  // sayfayı güncel URL'le yeniden yükle (kullanıcı uygulamayı yeniden
+  // başlatmak zorunda kalmaz).
+  if (reconnectNeeded && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.loadURL(cfg.runpodUrl);
+  }
   return { ok: true };
 });
 

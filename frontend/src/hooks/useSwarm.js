@@ -9,9 +9,15 @@ const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.ho
   _apiKey ? `?api_key=${encodeURIComponent(_apiKey)}` : ""
 }`;
 
+// Backend /ws'yi anahtarsız/yanlış anahtarla reddederken bu kodla kapatır
+// (bkz. backend/api/app.py) — "sessizce 401 alıp kullanıcıyı şaşırtma"
+// bulgusuna karşı: sonsuz sessiz retry yerine açık bir uyarı gösterilir.
+const WS_AUTH_CLOSE_CODE = 4401;
+
 export function useSwarm() {
   const [agentStatus, setAgentStatus] = useState({ working:[], review:[], waiting:[], idle:[] });
   const [connected,   setConnected]   = useState(false);
+  const [authError,   setAuthError]   = useState(false);
   const [streamBuffer, setStreamBuffer] = useState("");
   const [streaming,   setStreaming]   = useState(false);
   const ws = useRef(null);
@@ -19,8 +25,12 @@ export function useSwarm() {
   const connect = useCallback(() => {
     if (ws.current?.readyState === WebSocket.OPEN) return;
     const socket = new WebSocket(WS_URL);
-    socket.onopen  = () => setConnected(true);
-    socket.onclose = () => { setConnected(false); setTimeout(connect, 3000); };
+    socket.onopen  = () => { setConnected(true); setAuthError(false); };
+    socket.onclose = (e) => {
+      setConnected(false);
+      setAuthError(e.code === WS_AUTH_CLOSE_CODE);
+      setTimeout(connect, e.code === WS_AUTH_CLOSE_CODE ? 10000 : 3000);
+    };
     socket.onerror = () => socket.close();
     socket.onmessage = (e) => {
       const msg = JSON.parse(e.data);
@@ -39,5 +49,5 @@ export function useSwarm() {
       ws.current.send(JSON.stringify({ type: "chat", role, message }));
   }, []);
 
-  return { agentStatus, connected, streamBuffer, streaming, sendMessage };
+  return { agentStatus, connected, authError, streamBuffer, streaming, sendMessage };
 }

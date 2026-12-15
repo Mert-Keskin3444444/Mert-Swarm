@@ -1,9 +1,10 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("swarm", {
-  connect:      (url) => ipcRenderer.invoke("connect", url),
-  getConfig:    ()    => ipcRenderer.invoke("get-config"),
-  openExternal: (url) => ipcRenderer.send("open-external", url),
+  connect:      (url)  => ipcRenderer.invoke("connect", url),
+  getConfig:    ()     => ipcRenderer.invoke("get-config"),
+  saveSettings: (data) => ipcRenderer.invoke("save-settings", data),
+  openExternal: (url)  => ipcRenderer.send("open-external", url),
 
   // Yerel Klasör Köprüsü
   selectTargetFolder:  ()        => ipcRenderer.invoke("select-target-folder"),

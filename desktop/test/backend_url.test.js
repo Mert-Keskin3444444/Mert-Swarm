@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { apiKeyFromUrl, backendUrl } = require("../src/main/backend_url");
+const { apiKeyFromUrl, backendUrl, withApiKey } = require("../src/main/backend_url");
 
 test("apiKeyFromUrl: ?api_key= varsa döner", () => {
   assert.equal(apiKeyFromUrl("https://pod-7779.proxy.runpod.net/?api_key=sirli123"), "sirli123");
@@ -42,4 +42,18 @@ test("backendUrl: eski davranıştaki bozuk birleşme artık oluşmaz", () => {
   // içeriyorsa sonuç "...?api_key=x/api/project/files" gibi bozuk oluyordu.
   const result = backendUrl("https://pod-7779.proxy.runpod.net/?api_key=sirli123", "/api/project/files");
   assert.ok(!result.includes("api_key=sirli123/api"));
+});
+
+test("withApiKey: anahtar boşsa URL değişmeden döner", () => {
+  assert.equal(withApiKey("https://pod-7779.proxy.runpod.net/", ""), "https://pod-7779.proxy.runpod.net/");
+});
+
+test("withApiKey: api_key taşımayan URL'e eklenir", () => {
+  const result = withApiKey("https://pod-7779.proxy.runpod.net/", "sirli123");
+  assert.equal(new URL(result).searchParams.get("api_key"), "sirli123");
+});
+
+test("withApiKey: eski api_key'in üzerine yeni değer yazılır (Ayarlar'dan güncelleme)", () => {
+  const result = withApiKey("https://pod-7779.proxy.runpod.net/?api_key=eski", "yeni456");
+  assert.equal(new URL(result).searchParams.get("api_key"), "yeni456");
 });
