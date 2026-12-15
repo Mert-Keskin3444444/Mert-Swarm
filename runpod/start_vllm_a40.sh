@@ -71,6 +71,16 @@ else
 fi
 
 if [ "$NEEDS_INSTALL" = "1" ]; then
+  # Her iki üst daldan (python yok/çalıştırılamıyor VEYA vllm import
+  # edilemiyor) buraya gelinebilir; ikinci dal zaten rm -rf yapıyor ama
+  # ilk dal yapmıyordu — bu yüzden "python yok ama dizin zaten var" (ör.
+  # başka bir ajanın/denemenin yarıda kalan `rm -rf && install` adımı,
+  # ya da bozuk bir önceki `python3 -m venv` çıktısı) durumunda `uv venv`
+  # "directory already exists" ile exit 2 veriyor ve 5 supervisor denemesi
+  # de AYNI hatayla tükeniyordu (canlı A40 podu qmbkrlzbt7d7f8'de
+  # yakalandı). Kurulum her zaman tamamen boş bir dizine yapılsın diye
+  # burada koşulsuz temizleniyor.
+  rm -rf "$VENV_DIR"
   if command -v uv >/dev/null 2>&1; then
     # `uv venv` pip'i varsayılan olarak venv'e KURMAZ ("seedsiz" mod).
     # Önceki sürüm venv'i önce yaratıp sonra `$PYTHON_BIN -m ensurepip`
