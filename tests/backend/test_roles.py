@@ -81,3 +81,16 @@ def test_roles_without_tool_access_have_no_fewshot_pollution():
     for role, defn in AGENTS.items():
         if not defn.allowed_tool_roles:
             assert "<tool_call>" not in defn.system_prompt, role
+
+
+def test_research_rule_applies_only_to_coders_and_debugger():
+    """deep_web_search/fetch_and_extract eklendikten sonra kod yazan roller
+    (H1-H4) ve Hata Ayıklayıcı güncel olmayan bilgiye dayanıp halüsinasyon
+    yapmamalı — zorunlu araştırma kuralı sadece bu rollere eklenmeli."""
+    research_rule_roles = {AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4, AgentRole.DEBUGGER}
+    for role, defn in AGENTS.items():
+        if role in research_rule_roles:
+            assert "ARAŞTIRMA KURALI" in defn.system_prompt, role
+            assert "deep_web_search" in defn.system_prompt, role
+        else:
+            assert "ARAŞTIRMA KURALI" not in defn.system_prompt, role

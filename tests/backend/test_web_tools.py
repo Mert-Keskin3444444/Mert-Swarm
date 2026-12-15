@@ -209,6 +209,160 @@ async def test_web_search_no_results(monkeypatch):
     assert "bulunamadı" in result.output
 
 
+# ── deep_web_search ──────────────────────────────────────────────────────
+
+def _deep_search_handler(request):
+    host = request.url.host
+    if host == "duckduckgo.com":
+        return httpx.Response(
+            200,
+            text='<a class="result__a" href="https://example.com/ddg">DDG <b>Sonuç</b></a>',
+        )
+    if host == "api.github.com" and "/search/repositories" in str(request.url):
+        return httpx.Response(200, json={"items": [
+            {"full_name": "org/repo", "html_url": "https://github.com/org/repo", "description": "desc"},
+        ]})
+    if host == "api.github.com" and "/search/code" in str(request.url):
+        return httpx.Response(200, json={"items": [
+            {"path": "src/x.py", "html_url": "https://github.com/org/repo/blob/main/src/x.py",
+             "repository": {"full_name": "org/repo"}},
+        ]})
+    if host == "pypi.org":
+        return httpx.Response(200, json={"info": {
+            "name": "requests", "version": "2.32.0",
+            "project_url": "https://pypi.org/project/requests/", "summary": "HTTP for humans",
+        }})
+    if host == "registry.npmjs.org":
+        return httpx.Response(200, json={"objects": [
+            {"package": {"name": "axios", "version": "1.7.0", "description": "promise based http client",
+                         "links": {"npm": "https://www.npmjs.com/package/axios"}}},
+        ]})
+    return httpx.Response(404, text="bilinmeyen host")
+
+
+@pytest.mark.asyncio
+async def test_deep_web_search_combines_all_keyless_sources(monkeypatch):
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(_deep_search_handler))
+    result = await web_tools.deep_web_search("requests", max_results=10)
+    assert result.ok
+    data = __import__("json").loads(result.output)
+    sources = {item["source"] for item in data["results"]}
+    assert sources == {"duckduckgo", "github_repo", "github_code", "pypi", "npm"}
+
+
+@pytest.mark.asyncio
+async def test_deep_web_search_empty_query():
+    result = await web_tools.deep_web_search("   ")
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_deep_web_search_one_failing_source_does_not_break_others(monkeypatch):
+    """GitHub code search anahtarsız isteklerde 403/401 ile reddedebilir —
+    bir kaynağın hata vermesi diğerlerini etkilememeli."""
+    def handler(request):
+        if request.url.host == "api.github.com" and "/search/code" in str(request.url):
+            return httpx.Response(403, text="rate limited")
+        return _deep_search_handler(request)
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.deep_web_search("requests", max_results=10)
+    assert result.ok
+    data = __import__("json").loads(result.output)
+    sources = {item["source"] for item in data["results"]}
+    assert "github_code" not in sources
+    assert "duckduckgo" in sources and "pypi" in sources
+
+
+@pytest.mark.asyncio
+async def test_deep_web_search_respects_max_results_cap(monkeypatch):
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(_deep_search_handler))
+    result = await web_tools.deep_web_search("requests", max_results=2)
+    data = __import__("json").loads(result.output)
+    assert len(data["results"]) <= 2
+
+
+@pytest.mark.asyncio
+async def test_deep_web_search_searxng_disabled_by_default(monkeypatch):
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(_deep_search_handler))
+    result = await web_tools.deep_web_search("requests", max_results=10)
+    data = __import__("json").loads(result.output)
+    assert all(item["source"] != "searxng" for item in data["results"])
+
+
+@pytest.mark.asyncio
+async def test_deep_web_search_uses_searxng_when_configured(monkeypatch):
+    monkeypatch.setattr(web_tools, "_SEARXNG_BASE_URL", "https://searx.example.com")
+
+    def handler(request):
+        if request.url.host == "searx.example.com":
+            return httpx.Response(200, json={"results": [
+                {"title": "SearXNG Sonucu", "url": "https://example.com/sx", "content": "özet"},
+            ]})
+        return _deep_search_handler(request)
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.deep_web_search("requests", max_results=10)
+    data = __import__("json").loads(result.output)
+    sources = {item["source"] for item in data["results"]}
+    assert "searxng" in sources
+
+
+# ── fetch_and_extract ────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_fetch_and_extract_fetches_multiple_urls_in_parallel(monkeypatch):
+    def handler(request):
+        if "a.example.com" in str(request.url):
+            return httpx.Response(200, text="<h1>Sayfa A</h1>")
+        return httpx.Response(200, text="<h1>Sayfa B</h1>")
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.fetch_and_extract(
+        ["https://a.example.com", "https://b.example.com"]
+    )
+    assert result.ok
+    data = __import__("json").loads(result.output)
+    assert len(data["pages"]) == 2
+    assert "Sayfa A" in data["pages"][0]["content"]
+    assert "Sayfa B" in data["pages"][1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_and_extract_caps_at_five_urls(monkeypatch):
+    def handler(request):
+        return httpx.Response(200, text="<p>ok</p>")
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    urls = [f"https://example.com/{i}" for i in range(8)]
+    result = await web_tools.fetch_and_extract(urls)
+    data = __import__("json").loads(result.output)
+    assert len(data["pages"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_fetch_and_extract_empty_urls():
+    result = await web_tools.fetch_and_extract([])
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_fetch_and_extract_reports_per_url_failure_without_failing_others(monkeypatch):
+    def handler(request):
+        if "blocked" in str(request.url):
+            return httpx.Response(500, text="hata")
+        return httpx.Response(200, text="<p>ok</p>")
+
+    monkeypatch.setattr(web_tools.httpx, "AsyncClient", _fake_async_client(handler))
+    result = await web_tools.fetch_and_extract(
+        ["https://example.com/ok", "https://example.com/blocked"]
+    )
+    assert not result.ok  # en az bir sayfa başarısız
+    data = __import__("json").loads(result.output)
+    assert data["pages"][0]["ok"] is True
+    assert data["pages"][1]["ok"] is False
+
+
 # ── browser_preview ──────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
@@ -343,9 +497,12 @@ def _clean_registry():
     registry.unregister_all()
 
 
-def test_register_tools_adds_all_four():
+def test_register_tools_adds_all_six():
     web_tools.register_tools()
-    assert {"web_search", "fetch_url", "http_request", "browser_preview"} <= set(registry.TOOL_REGISTRY)
+    assert {
+        "web_search", "fetch_url", "deep_web_search", "fetch_and_extract",
+        "http_request", "browser_preview",
+    } <= set(registry.TOOL_REGISTRY)
 
 
 def test_register_tools_read_only_available_to_every_role():
@@ -354,6 +511,8 @@ def test_register_tools_read_only_available_to_every_role():
         names = {s["function"]["name"] for s in registry.tools_for_role(role)}
         assert "web_search" in names
         assert "fetch_url" in names
+        assert "deep_web_search" in names
+        assert "fetch_and_extract" in names
 
 
 def test_register_tools_restricts_http_request_and_browser_preview():

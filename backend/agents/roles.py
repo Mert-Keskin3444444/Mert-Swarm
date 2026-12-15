@@ -243,3 +243,20 @@ for _defn in AGENTS.values():
     if _defn.allowed_tool_roles:
         _defn.system_prompt += _HERMES_TOOL_CALL_FEWSHOT
 del _defn
+
+# Araştırmacı kuralı: deep_web_search/fetch_and_extract (web_tools, PR sonrası)
+# eklendikten sonra kod yazan/hata ayıklayan rollerin güncel olmayan bilgiye
+# dayanarak halüsinasyon yapmasını önlemek için zorunlu araştırma kuralı.
+_RESEARCH_RULE = """
+
+ARAŞTIRMA KURALI (ZORUNLU): Bir kütüphane/paket sürümü, API parametresi, hata mesajı veya eğitim kesme tarihinden sonra değişmiş olabilecek herhangi bir teknik gerçek hakkında emin değilsen, ASLA tahmin/halüsinasyon yapma. Önce deep_web_search(query, max_results=10) ile güncel kaynağı bul, en alakalı 3-5 sonuçtan resmi dokümantasyonu fetch_and_extract(urls) ile çek ve doğrula, ancak ondan sonra kaynağı referans göstererek cevap ver veya kod yaz. "Büyük ihtimalle böyledir" diyerek koda geçmek yasaktır.
+"""
+
+_RESEARCH_RULE_ROLES = frozenset({
+    AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4, AgentRole.DEBUGGER,
+})
+
+for _defn in AGENTS.values():
+    if _defn.role in _RESEARCH_RULE_ROLES:
+        _defn.system_prompt += _RESEARCH_RULE
+del _defn
