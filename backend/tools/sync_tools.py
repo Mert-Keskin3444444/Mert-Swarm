@@ -9,6 +9,7 @@ paylaşılamayacağı için mantık birebir mirror'lanır, farklı yazılmaz.
 """
 import base64
 import fnmatch
+import os
 from pathlib import Path
 
 from backend.tools.sandbox import ToolResult, _is_within
@@ -42,16 +43,30 @@ def _is_excluded(path: Path, root: Path) -> bool:
 
 
 async def list_project_files(worktree_root: str) -> ToolResult:
-    """Proje kökündeki tüm dosyaların (hariç tutulanlar dışında) göreli yollarını listeler."""
+    """Proje kökündeki tüm dosyaların (hariç tutulanlar dışında) göreli yollarını listeler.
+
+    Mert'in canlı bulgusu (2026-12-15): masaüstü istemcide "Projeyi PC'ye
+    Kaydet" 20 saniyede "The operation was aborted due to timeout" ile
+    patlıyordu. Kök neden burada: eski `root.rglob("*")` önce TÜM alt
+    ağacı (node_modules/.venv/venv/dist gibi hariç tutulan, binlerce
+    dosyalı dizinler dahil) kalıcı NETWORK VOLUME üzerinden gezip, filtreyi
+    ANCAK SONRA uyguluyordu — bu dizinler zaten _EXCLUDED_DIR_NAMES'te
+    tanımlı olsa da, rglob onlara hiç GİRMEMESİ gerekirken giriyordu.
+    os.walk + dirs[:] budama ile artık bu dizinlere hiç inilmiyor; sonuç
+    aynı (hariç tutulanlar listede yok) ama ağ üzerinden gereksiz binlerce
+    dosya/dizin okuması tamamen ortadan kalkıyor.
+    """
     root = Path(worktree_root).resolve()
     if not root.exists():
         return ToolResult(False, f"Proje kökü bulunamadı: {worktree_root}", 1)
-    files = sorted(
-        str(p.relative_to(root))
-        for p in root.rglob("*")
-        if p.is_file() and not _is_excluded(p, root)
-    )
-    return ToolResult(True, "\n".join(files))
+    rel_files = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _EXCLUDED_DIR_NAMES]
+        for name in filenames:
+            p = Path(dirpath) / name
+            if not _is_excluded(p, root):
+                rel_files.append(str(p.relative_to(root)))
+    return ToolResult(True, "\n".join(sorted(rel_files)))
 
 
 async def read_project_file_b64(path: str, worktree_root: str) -> ToolResult:

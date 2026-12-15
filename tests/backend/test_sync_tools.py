@@ -114,3 +114,35 @@ async def test_read_project_file_b64_rejects_secret_filename(tmp_project):
     result = await read_project_file_b64(".env", tmp_project)
     assert not result.ok
     assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_list_project_files_prunes_excluded_dirs_without_descending(tmp_project, monkeypatch):
+    """Mert'in canlı bulgusu (2026-12-15): "Projeyi PC'ye Kaydet" RunPod'un
+    kalıcı network volume'ünde 20 saniyede "timeout" ile patlıyordu. Kök
+    neden: eski `root.rglob("*")` node_modules/.venv/dist gibi hariç
+    tutulan (ama gerçekte binlerce dosyalı) dizinlerin TÜM içeriğini ağ
+    üzerinden gezip filtreyi ancak sonra uyguluyordu. Bu test, gerçek
+    os.walk'ı sarmalayıp hiçbir ziyaret edilen dizinin node_modules
+    ALTINDA olmadığını doğrudan doğrular — yani o dizine hiç İNİLMEDİĞİNİN
+    kanıtı (sadece "sonuçta görünmüyor" değil).
+    """
+    import os as os_module
+
+    real_walk = os_module.walk
+    visited_dirs = []
+
+    def spy_walk(top, *args, **kwargs):
+        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+            visited_dirs.append(dirpath)
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr("backend.tools.sync_tools.os.walk", spy_walk)
+
+    (Path(tmp_project) / "node_modules" / "pkg" / "deep").mkdir(parents=True)
+
+    result = await list_project_files(tmp_project)
+    assert result.ok
+    assert not any("node_modules" in d for d in visited_dirs), (
+        f"os.walk node_modules altına inmemeliydi, ziyaret edilenler: {visited_dirs}"
+    )
