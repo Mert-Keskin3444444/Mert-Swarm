@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -37,8 +38,32 @@ from backend.tools import swarm_tools
 from backend.tools.registry import register_all_tools
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8000")
-LLM_MODEL    = os.getenv("LLM_MODEL",    "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ")
+LLM_MODEL    = os.getenv("LLM_MODEL",    "QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ")
 LLM_API_KEY  = os.getenv("LLM_API_KEY",  "dummy")
+
+# runpod/baslat.sh bu env'i vllm.log'un yoluna ayarlar (bkz. start_vllm_a40.sh
+# supervisor döngüsü) — masaüstü açılış ekranının canlı durum göstermesi için
+# /health'in vllm_stage alanı bu dosyanın son anlamlı satırını özetler.
+VLLM_LOG_PATH = os.getenv("VLLM_LOG_PATH", "")
+
+_SECRET_PATTERN = re.compile(r"[A-Za-z0-9_\-]{24,}")
+
+
+def _read_vllm_stage() -> str | None:
+    """vllm.log'un son anlamlı satırını, olası secret/token değerleri
+    redakte edilmiş halde döner (masaüstü loading ekranı için)."""
+    if not VLLM_LOG_PATH:
+        return None
+    try:
+        with open(VLLM_LOG_PATH, encoding="utf-8", errors="ignore") as f:
+            lines = f.readlines()
+    except OSError:
+        return None
+    for line in reversed(lines[-200:]):
+        stripped = line.strip()
+        if stripped:
+            return _SECRET_PATTERN.sub("[redacted]", stripped)[:300]
+    return None
 
 # Erişim koruması: /api/* ve /ws için ZORUNLU, bkz. backend/api/auth.py
 # (MERT_SWARM_API_KEY + check_api_key — tüm router'lar bunu kullanır, kendi
@@ -127,7 +152,12 @@ async def broadcast(data: dict):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "engine": engine is not None, "vllm_ready": _vllm_ready}
+    return {
+        "status": "ok",
+        "engine": engine is not None,
+        "vllm_ready": _vllm_ready,
+        "vllm_stage": _read_vllm_stage(),
+    }
 
 
 @app.get("/agents/status")

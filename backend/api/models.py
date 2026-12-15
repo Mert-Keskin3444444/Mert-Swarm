@@ -29,7 +29,7 @@ _FALLBACK_MODEL_ID = next(m["id"] for m in _CATALOG if m["role"] == "fallback")
 # eşleşiyorsa o — backend açılışında app.py de aynı env'i okuyup
 # SwarmEngine'i o modelle kurduğu için bu, gerçek başlangıç durumuyla
 # tutarlı kalır (bkz. runpod/baslat.sh adım 3b — .env kalıcı LLM_MODEL).
-_DEFAULT_REPO = os.getenv("LLM_MODEL", "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ")
+_DEFAULT_REPO = os.getenv("LLM_MODEL", "QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ")
 _active_model_id: str = next(
     (m["id"] for m in _CATALOG if m["repo"] == _DEFAULT_REPO), _FALLBACK_MODEL_ID
 )

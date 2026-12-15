@@ -59,6 +59,48 @@ def test_health_reports_vllm_ready_true_once_watcher_sets_it(monkeypatch):
     assert resp.json()["vllm_ready"] is True
 
 
+# ── /health → vllm_stage: masaüstü açılış ekranı için vllm.log'un son
+#    anlamlı satırının secret-redakte özeti (v1.1.3 — canlı A40 bulgusu) ──
+
+def test_health_vllm_stage_is_none_when_log_path_unset(monkeypatch):
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", "")
+    with TestClient(app_module.app) as client:
+        resp = client.get("/health")
+    assert resp.json()["vllm_stage"] is None
+
+
+def test_health_vllm_stage_reports_last_nonempty_log_line(tmp_path, monkeypatch):
+    log_file = tmp_path / "vllm.log"
+    log_file.write_text("INFO vLLM başlatılıyor...\nINFO Model VRAM'e yükleniyor\n\n")
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", str(log_file))
+    with TestClient(app_module.app) as client:
+        resp = client.get("/health")
+    assert resp.json()["vllm_stage"] == "INFO Model VRAM'e yükleniyor"
+
+
+def test_health_vllm_stage_redacts_secret_looking_tokens(tmp_path, monkeypatch):
+    log_file = tmp_path / "vllm.log"
+    secret = "a" * 32
+    log_file.write_text(f"INFO served with api_key={secret}\n")
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", str(log_file))
+    with TestClient(app_module.app) as client:
+        resp = client.get("/health")
+    stage = resp.json()["vllm_stage"]
+    assert secret not in stage
+    assert "[redacted]" in stage
+
+
+def test_health_vllm_stage_is_none_when_log_file_missing(monkeypatch):
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", "/nonexistent/path/vllm.log")
+    with TestClient(app_module.app) as client:
+        resp = client.get("/health")
+    assert resp.json()["vllm_stage"] is None
+
+
 @pytest.mark.asyncio
 async def test_vllm_readiness_watcher_sets_true_on_200(monkeypatch):
     monkeypatch.setattr(app_module, "_vllm_ready", False)

@@ -20,6 +20,14 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 #     LLM_MODEL ulaşsın, hem de hemen aşağıdaki model-ağırlığı page-cache
 #     ısıtma adımı hangi MODEL_DIR'i okuyacağını bilsin. (Adım 3b'deki eski
 #     konum kaldırıldı — aşağıdaki adımların hepsinden önce olması lazımdı.)
+# MERT_SWARM_API_KEY için öncelik sırası: ortam (env, ör. masaüstü uygulamasının
+# pod deploy ederken gönderdiği env) > .env dosyası > yeni üret. Aşağıdaki
+# `source "$ENV_FILE"` normalde aynı isimli bir satır varsa shell
+# değişkenini SESSİZCE ezerdi — bu da masaüstü uygulamasının gönderdiği
+# env'in önceliğini kaybettirirdi. Bu yüzden .env'i okumadan ÖNCE orijinal
+# env değerini saklıyoruz (CTO denetim bulgusu — 401 kök nedeni).
+_ENV_MERT_SWARM_API_KEY="${MERT_SWARM_API_KEY:-}"
+
 ENV_FILE="$WORKSPACE/.env"
 if [ -f "$ENV_FILE" ]; then
   set -a
@@ -27,7 +35,10 @@ if [ -f "$ENV_FILE" ]; then
   source "$ENV_FILE"
   set +a
 fi
-export LLM_MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
+if [ -n "$_ENV_MERT_SWARM_API_KEY" ]; then
+  MERT_SWARM_API_KEY="$_ENV_MERT_SWARM_API_KEY"
+fi
+export LLM_MODEL="${LLM_MODEL:-QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ}"
 export TOKENIZERS_PARALLELISM=false
 
 # -0.5. Model ağırlıklarını (zaten diskteyse) arka planda OS sayfa
@@ -174,14 +185,28 @@ echo "    vLLM arka planda yükleniyor (log: $VLLM_LOG) — backend bunu bekleme
 #     dokunulmaz; yoksa güçlü rastgele bir anahtar üretilip .env'e kalıcı
 #     yazılır (pod yeniden başlasa bile aynı anahtar kullanılmaya devam eder).
 #     .env zaten en başta (adım -1) okundu, burada tekrar okunmuyor.
-if [ -z "${MERT_SWARM_API_KEY:-}" ]; then
+_set_env_file_key() {
+  # $ENV_FILE'da "$1=..." satırı varsa değerini değiştirir, yoksa ekler.
+  local key="$1" value="$2"
+  if [ -f "$ENV_FILE" ] && grep -q "^${key}=" "$ENV_FILE" 2>/dev/null; then
+    sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+  else
+    echo "${key}=${value}" >> "$ENV_FILE"
+  fi
+}
+
+if [ -n "$_ENV_MERT_SWARM_API_KEY" ]; then
+  echo "[4b/6] MERT_SWARM_API_KEY ortamdan geldi (masaüstü deploy) — .env ile eşitleniyor."
+  umask 177
+  _set_env_file_key "MERT_SWARM_API_KEY" "$MERT_SWARM_API_KEY"
+elif [ -z "${MERT_SWARM_API_KEY:-}" ]; then
   echo "[4b/6] MERT_SWARM_API_KEY ayarlı değil — yeni anahtar üretiliyor..."
   MERT_SWARM_API_KEY="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   umask 177
-  echo "MERT_SWARM_API_KEY=$MERT_SWARM_API_KEY" >> "$ENV_FILE"
+  _set_env_file_key "MERT_SWARM_API_KEY" "$MERT_SWARM_API_KEY"
   echo "    ⚠ Yeni anahtar $ENV_FILE dosyasına yazıldı (değeri log'a basılmaz)."
 else
-  echo "[4b/6] MERT_SWARM_API_KEY zaten ayarlı, dokunulmadı."
+  echo "[4b/6] MERT_SWARM_API_KEY .env dosyasından geldi, dokunulmadı."
 fi
 export MERT_SWARM_API_KEY
 
@@ -190,6 +215,9 @@ echo "[5/6] FastAPI backend başlatılıyor (port $PORT)..."
 source "$VENV/bin/activate"
 export LLM_BASE_URL="http://localhost:8000"
 # LLM_MODEL en başta (adım -1) zaten export edildi (vLLM supervisor'la aynı değer).
+# GET /health'in "vllm_stage" alanı bu log dosyasının son anlamlı satırını
+# özetleyerek döner (masaüstü loading ekranı için, secret sızdırmadan).
+export VLLM_LOG_PATH="$VLLM_LOG"
 export UI_DIST="$WORKSPACE/frontend/dist"
 # Auto-sleep: RUNPOD_API_KEY ve RUNPOD_POD_ID ortam değişkenlerini ayarla
 # (RunPod konteynerinde $RUNPOD_POD_ID otomatik gelir)
