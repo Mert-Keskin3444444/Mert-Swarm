@@ -27,7 +27,6 @@ from pydantic import BaseModel, Field
 
 from backend.agents.engine import DelegationCycleError, SwarmEngine
 from backend.agents.roles import AgentRole
-from backend.api import auth
 from backend.api.auth import check_api_key as _check_api_key
 from backend.api.desktop_update import router as desktop_update_router
 from backend.api.models import KNOWN_MODEL_IDENTIFIERS
@@ -296,7 +295,13 @@ async def reset(req: ResetRequest, x_api_key: str | None = Header(default=None))
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
-    if not auth.MERT_SWARM_API_KEY or api_key != auth.MERT_SWARM_API_KEY:
+    # _check_api_key ile aynı (fail-closed + secrets.compare_digest sabit-zamanlı
+    # karşılaştırma) — önceden burada düz `!=` kullanılıyordu, bu da /ws'i auth.py'nin
+    # kendi gerekçe gösterdiği zamanlama saldırısına (RunPod proxy URL'si herkese
+    # açık olduğundan) karşı REST uçlarından farklı/korumasız bırakıyordu.
+    try:
+        _check_api_key(api_key)
+    except HTTPException:
         await websocket.close(code=4401, reason="Geçersiz veya eksik API anahtarı.")
         return
     await websocket.accept()

@@ -303,6 +303,26 @@ def test_websocket_accepts_correct_key(monkeypatch):
         assert msg["type"] == "status_update"
 
 
+def test_websocket_auth_uses_shared_check_api_key(monkeypatch):
+    """/ws, REST uçlarıyla AYNI _check_api_key'i (fail-closed + secrets.compare_digest
+    sabit-zamanlı karşılaştırma) kullanmalı — önceden düz `!=` kullanıyordu, bu da
+    RunPod'un herkese açık proxy URL'sinde zamanlama saldırısına karşı korumasızdı.
+    """
+    monkeypatch.setattr(auth_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    calls = []
+    original = app_module._check_api_key
+
+    def spy(key):
+        calls.append(key)
+        return original(key)
+
+    monkeypatch.setattr(app_module, "_check_api_key", spy)
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar"):
+        pass
+    assert calls == ["gizli-anahtar"]
+
+
 # ── dispatch() zaman aşımı/delegasyon döngüsü → temiz HTTP/WS hatası ───────
 
 def test_api_chat_returns_504_on_dispatch_timeout(monkeypatch):
