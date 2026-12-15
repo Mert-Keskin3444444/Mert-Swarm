@@ -1,0 +1,79 @@
+name: Auto Release
+
+# Otonom release pipeline: desktop/package.json'daki `version` main'e
+# ulaştığında (PR merge) bu sürüm için "v<version>" tag'i henüz yoksa
+# otomatik oluşturup pushlar. Bu tag push, build-installer.yml'nin
+# `on: push: tags: ["v*.*.*"]` tetikleyicisini devreye sokar ve asıl
+# (pahalı, windows-latest) electron-builder --publish always build+release'i
+# ORADA yapar — burada araç çoğaltılmıyor, sadece ne zaman tag atılacağına
+# karar veriliyor.
+#
+# Artık elle tag push YOK: sürüm, normal bir PR'da desktop/package.json'da
+# elle (veya başka bir workflow'da) artırılıp main'e merge edilir; bu
+# workflow o PR merge olduğu an otonom olarak tag'i atar.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/package.json"
+      - ".github/workflows/auto-release.yml"
+  workflow_dispatch: {}
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  tag-if-new-version:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Sürümü oku
+        id: version
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Tag zaten var mı kontrol et
+        id: check
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tag oluştur + pushla
+        if: steps.check.outputs.exists == 'false'
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG"
+          git push origin "$TAG"
+
+      - name: Özet
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+          EXISTS: ${{ steps.check.outputs.exists }}
+        run: |
+          if [ "$EXISTS" = "true" ]; then
+            echo "$TAG zaten mevcut, yeni tag/release atlanıyor."
+          else
+            echo "$TAG oluşturuldu ve pushlandı — build-installer.yml otonom olarak devralacak (electron-builder --publish always)."
+          fi
