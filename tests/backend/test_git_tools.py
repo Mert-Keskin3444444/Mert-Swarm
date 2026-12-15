@@ -19,6 +19,7 @@ from backend.tools.git_tools import (
     github_pr_create,
     github_pr_merge,
     github_pr_review,
+    register_tools,
 )
 from backend.tools.sandbox import ToolResult, run_command
 
@@ -38,6 +39,15 @@ async def repo(tmp_path: Path) -> Path:
     root.mkdir()
     await _init_repo(root)
     return root
+
+
+@pytest.fixture
+def clean_registry():
+    from backend.tools import registry
+
+    registry.unregister_all()
+    yield registry
+    registry.unregister_all()
 
 
 @pytest.mark.asyncio
@@ -186,3 +196,85 @@ async def test_github_ci_status_builds_run_list_for_ref(repo, monkeypatch):
     assert result.ok
     assert "run" in captured["cmd"]
     assert "--branch" in captured["cmd"]
+
+
+def test_register_tools_populates_registry(clean_registry):
+    register_tools()
+    assert set(clean_registry.TOOL_REGISTRY) == {
+        "git_clone", "git_worktree_create", "git_worktree_remove",
+        "git_status", "git_diff", "git_commit", "git_push",
+        "github_pr_create", "github_pr_list", "github_pr_review",
+        "github_pr_merge", "github_ci_status",
+    }
+
+
+def test_register_tools_merge_restricted_to_pr_merge_role(clean_registry):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    merge_spec = clean_registry.TOOL_REGISTRY["github_pr_merge"]
+    assert merge_spec.allowed_roles == {AgentRole.PR_MERGE}
+    assert AgentRole.H4 not in merge_spec.allowed_roles
+
+
+def test_register_tools_write_ops_restricted_to_coder_roles(clean_registry):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    commit_spec = clean_registry.TOOL_REGISTRY["git_commit"]
+    assert AgentRole.H4 in commit_spec.allowed_roles
+    assert AgentRole.KK not in commit_spec.allowed_roles
+    assert AgentRole.RESEARCHER not in commit_spec.allowed_roles
+
+    # KK PR'ları inceleyebilmeli ama commit/push yapamaz.
+    review_spec = clean_registry.TOOL_REGISTRY["github_pr_review"]
+    assert AgentRole.KK in review_spec.allowed_roles
+
+
+@pytest.mark.asyncio
+async def test_dispatch_git_status_injects_worktree_root(clean_registry, repo):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    result = await clean_registry.dispatch_tool_call(
+        AgentRole.H4, "git_status", {}, worktree_root=str(repo)
+    )
+    assert result.ok
+    assert "main" in result.output
+
+
+@pytest.mark.asyncio
+async def test_dispatch_github_pr_create_forces_non_draft(clean_registry, repo, monkeypatch):
+    from backend.agents.roles import AgentRole
+
+    captured = {}
+
+    async def fake_run(cmd, cwd, timeout=120):
+        captured["cmd"] = cmd
+        return ToolResult(True, "https://github.com/owner/repo/pull/3")
+
+    monkeypatch.setattr(git_tools, "_run", fake_run)
+
+    register_tools()
+    result = await clean_registry.dispatch_tool_call(
+        AgentRole.H4,
+        "github_pr_create",
+        {"title": "t", "body": "b"},
+        worktree_root=str(repo),
+    )
+    assert result.ok
+    assert "--draft" not in captured["cmd"]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_github_pr_merge_rejects_non_merge_role(clean_registry, repo):
+    from backend.agents.roles import AgentRole
+
+    register_tools()
+    result = await clean_registry.dispatch_tool_call(
+        AgentRole.H4,
+        "github_pr_merge",
+        {"repo_root": str(repo), "pr_number": 1},
+    )
+    assert not result.ok
+    assert "Yetki reddedildi" in result.output

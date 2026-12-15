@@ -199,3 +199,303 @@ async def github_ci_status(
     else:
         return ToolResult(False, "pr_number veya ref belirtilmeli.", 1)
     return await _run(cmd, cwd=repo_root, timeout=30)
+
+
+# --- Registry adaptörleri ----------------------------------------------------
+# dispatch_tool_call, requires_worktree=True olan araçlara sunucu tarafında
+# "worktree_root" adlı bir kwarg enjekte eder (model bu parametreyi asla
+# göremez/seçemez). git_status/diff/commit/push ve github_pr_create agent'ın
+# KENDİ worktree'sinde çalıştığından bu şekilde kaydedilir; worktree henüz var
+# olmadan çalışan git_clone/git_worktree_create/remove ve repo genelini
+# etkileyen github_pr_list/review/merge/ci_status ise requires_worktree=False
+# ile, repo_root'u model parametresi olarak alır.
+
+
+async def _git_status_tool(worktree_root: str) -> ToolResult:
+    return await git_status(worktree_root)
+
+
+async def _git_diff_tool(worktree_root: str, staged: bool = False) -> ToolResult:
+    return await git_diff(worktree_root, staged=staged)
+
+
+async def _git_commit_tool(worktree_root: str, message: str) -> ToolResult:
+    return await git_commit(worktree_root, message)
+
+
+async def _git_push_tool(
+    worktree_root: str, branch: str | None = None, remote: str = "origin", set_upstream: bool = True
+) -> ToolResult:
+    return await git_push(worktree_root, branch=branch, remote=remote, set_upstream=set_upstream)
+
+
+async def _github_pr_create_tool(
+    worktree_root: str, title: str, body: str, base: str = "main", head: str | None = None
+) -> ToolResult:
+    # draft her zaman False: proje kuralı artık hiçbir ajanın draft PR açmamasını zorunlu kılıyor.
+    return await github_pr_create(worktree_root, title, body, base=base, draft=False, head=head)
+
+
+def register_tools() -> None:
+    """git_tools fonksiyonlarını merkezi registry'ye kaydeder.
+
+    Mutasyon yapan araçlar (worktree oluşturma/kaldırma, commit, push, PR
+    açma/merge etme) sadece kodcu rollerine (H1-H4) açılır — PR merge ayrıca
+    `defn.can_merge_pr` ile (sadece PR Merge rolü) daha da daraltılır. Salt-okunur
+    araçlar (git_status/diff, github_pr_list, github_ci_status) git_tools
+    modülüne erişimi olan her role açıktır.
+    """
+    from backend.agents.roles import AGENTS, AgentRole
+    from backend.tools.registry import ToolSpec, register
+
+    module_roles = frozenset(
+        role for role, defn in AGENTS.items() if "git_tools" in defn.allowed_tool_roles
+    )
+    write_roles = frozenset({AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4}) & module_roles
+    merge_roles = frozenset(role for role, defn in AGENTS.items() if defn.can_merge_pr) & module_roles
+    review_roles = (write_roles | {AgentRole.KK}) & module_roles
+
+    register(ToolSpec(
+        name="git_clone",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "git_clone",
+                "description": "Bir GitHub deposunu belirtilen dizine klonlar.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_url": {"type": "string"},
+                        "dest": {"type": "string"},
+                        "depth": {"type": "integer", "default": 1},
+                    },
+                    "required": ["repo_url", "dest"],
+                },
+            },
+        },
+        handler=git_clone,
+        allowed_roles=write_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="git_worktree_create",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "git_worktree_create",
+                "description": "Ana depoda yeni bir izole worktree + dal oluşturur (H1-H4'ün kendi çalışma alanı).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_root": {"type": "string"},
+                        "branch": {"type": "string"},
+                        "path": {"type": "string"},
+                        "base": {"type": "string", "default": "origin/main"},
+                    },
+                    "required": ["repo_root", "branch", "path"],
+                },
+            },
+        },
+        handler=git_worktree_create,
+        allowed_roles=write_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="git_worktree_remove",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "git_worktree_remove",
+                "description": "Bir worktree'yi kaldırır.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_root": {"type": "string"},
+                        "path": {"type": "string"},
+                        "force": {"type": "boolean", "default": False},
+                    },
+                    "required": ["repo_root", "path"],
+                },
+            },
+        },
+        handler=git_worktree_remove,
+        allowed_roles=write_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="git_status",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "git_status",
+                "description": "Kendi worktree'nin kısa git status çıktısını döner.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        handler=_git_status_tool,
+        allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="git_diff",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "git_diff",
+                "description": "Kendi worktree'nin diff'ini döner.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"staged": {"type": "boolean", "default": False}},
+                },
+            },
+        },
+        handler=_git_diff_tool,
+        allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="git_commit",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "git_commit",
+                "description": "Kendi worktree'nde tüm değişiklikleri commit eder.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"message": {"type": "string"}},
+                    "required": ["message"],
+                },
+            },
+        },
+        handler=_git_commit_tool,
+        allowed_roles=write_roles,
+    ))
+    register(ToolSpec(
+        name="git_push",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "git_push",
+                "description": "Kendi worktree'nin dalını uzak depoya gönderir.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "branch": {"type": "string"},
+                        "remote": {"type": "string", "default": "origin"},
+                        "set_upstream": {"type": "boolean", "default": True},
+                    },
+                },
+            },
+        },
+        handler=_git_push_tool,
+        allowed_roles=write_roles,
+    ))
+    register(ToolSpec(
+        name="github_pr_create",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "github_pr_create",
+                "description": "Kendi worktree'nin dalından GitHub'da PR açar (proje kuralı: her zaman draft=false).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "body": {"type": "string"},
+                        "base": {"type": "string", "default": "main"},
+                        "head": {"type": "string"},
+                    },
+                    "required": ["title", "body"],
+                },
+            },
+        },
+        handler=_github_pr_create_tool,
+        allowed_roles=write_roles,
+    ))
+    register(ToolSpec(
+        name="github_pr_list",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "github_pr_list",
+                "description": "Açık/kapalı PR'ları listeler.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_root": {"type": "string"},
+                        "state": {"type": "string", "default": "open"},
+                        "limit": {"type": "integer", "default": 30},
+                    },
+                    "required": ["repo_root"],
+                },
+            },
+        },
+        handler=github_pr_list,
+        allowed_roles=module_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="github_pr_review",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "github_pr_review",
+                "description": "Bir PR'a review bırakır (approve/request-changes/comment).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_root": {"type": "string"},
+                        "pr_number": {"type": "integer"},
+                        "event": {"type": "string", "enum": sorted(_ALLOWED_REVIEW_EVENTS)},
+                        "body": {"type": "string", "default": ""},
+                    },
+                    "required": ["repo_root", "pr_number", "event"],
+                },
+            },
+        },
+        handler=github_pr_review,
+        allowed_roles=review_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="github_pr_merge",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "github_pr_merge",
+                "description": "Bir PR'ı birleştirir (sadece PR Merge rolü).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_root": {"type": "string"},
+                        "pr_number": {"type": "integer"},
+                        "method": {"type": "string", "enum": sorted(_ALLOWED_MERGE_METHODS)},
+                    },
+                    "required": ["repo_root", "pr_number"],
+                },
+            },
+        },
+        handler=github_pr_merge,
+        allowed_roles=merge_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="github_ci_status",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "github_ci_status",
+                "description": "Bir PR'ın check'lerini veya bir dalın son workflow run'larını döner.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_root": {"type": "string"},
+                        "pr_number": {"type": "integer"},
+                        "ref": {"type": "string"},
+                    },
+                    "required": ["repo_root"],
+                },
+            },
+        },
+        handler=github_ci_status,
+        allowed_roles=module_roles,
+        requires_worktree=False,
+    ))
