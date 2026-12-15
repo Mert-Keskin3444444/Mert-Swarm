@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Send, Bot, User } from "lucide-react";
+import { Send, Bot, User, Mic, MicOff, FileDown } from "lucide-react";
 import ModelSelector from "./ModelSelector";
 import MarkdownMessage from "./MarkdownMessage";
 
@@ -23,14 +23,54 @@ const ROLES = [
   { value:"arastirmaci",      label:"Araştırmacı"            },
 ];
 
-export default function ChatPanel({ onSend, streamBuffer, streaming, connected, lastError }) {
-  const [messages, setMessages] = useState([
+export default function ChatPanel({ messages: propMessages, onMessagesChange, sessionTitle, onSend, streamBuffer, streaming, connected, lastError }) {
+  const [localMessages, setLocalMessages] = useState([
     { role:"assistant", content:"Merhaba! Ben Mert Swarm koordinatörüyüm. Ne yapmamı istiyorsun?", agent:"Koordinatör" }
   ]);
+  const messages = propMessages || localMessages;
+  const setMessages = onMessagesChange || setLocalMessages;
+
   const [input, setInput] = useState("");
   const [role,  setRole]  = useState("koordinator");
+  const [listening, setListening] = useState(false);
   const bottomRef  = useRef(null);
   const prevStream = useRef(false);
+  const recogRef   = useRef(null);
+
+  const SpeechRecognition = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  function toggleVoice() {
+    if (!SpeechRecognition) return;
+    if (listening && recogRef.current) {
+      recogRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const recog = new SpeechRecognition();
+    recog.lang = "tr-TR";
+    recog.interimResults = false;
+    recog.maxAlternatives = 1;
+    recog.onresult = (ev) => {
+      const transcript = ev.results?.[0]?.[0]?.transcript || "";
+      if (transcript) setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+    };
+    recog.onerror = () => setListening(false);
+    recog.onend = () => setListening(false);
+    recogRef.current = recog;
+    setListening(true);
+    recog.start();
+  }
+
+  function exportMarkdown() {
+    const md = messages.map((m) => `### ${m.role === "user" ? "Sen" : (m.agent || "Ajan")}\n\n${m.content}\n`).join("\n---\n\n");
+    const blob = new Blob([`# ${sessionTitle || "Mert Swarm Sohbeti"}\n\n${md}`], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `mert-swarm-${Date.now()}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   useEffect(() => {
     if (!streaming && prevStream.current && streamBuffer) {
@@ -51,6 +91,26 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected, 
 
   return (
     <div style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden", background:"var(--bg-deep)" }}>
+      {/* Üst Başlık & Rapor İndir */}
+      <div style={{
+        display:"flex", alignItems:"center", justifyContent:"space-between",
+        padding:"10px 22px", borderBottom:"1px solid var(--border)", background:"var(--bg-panel)",
+      }}>
+        <span style={{ fontSize:13, fontWeight:600, color:"var(--text-main)", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
+          {sessionTitle || "Yeni Sohbet"}
+        </span>
+        <button
+          onClick={exportMarkdown}
+          title="Sohbeti Markdown (.md) raporu olarak indir"
+          style={{
+            display:"flex", alignItems:"center", gap:6, padding:"5px 10px",
+            borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
+            background:"var(--bg-card)", color:"var(--text-muted)", fontSize:11, cursor:"pointer",
+          }}
+        >
+          <FileDown size={13} /> Rapor İndir (.md)
+        </button>
+      </div>
       {/* Mesajlar */}
       <div style={{ flex:1, overflowY:"auto", padding:"22px 26px", display:"flex", flexDirection:"column", gap:18 }}>
         {messages.map((m, i) => (
@@ -104,6 +164,19 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected, 
             color:"var(--text-main)", borderRadius:"var(--radius)", padding:"11px 14px",
             fontSize:13, fontFamily:"var(--font-ui)", resize:"none", outline:"none", lineHeight:1.5,
             transition:"border-color 0.15s var(--ease)" }}/>
+        {SpeechRecognition && (
+          <button onClick={toggleVoice} disabled={!connected||streaming}
+            title={listening ? "Dinlemeyi durdur" : "Türkçe sesli komut"}
+            style={{
+              background: listening ? "var(--red)" : "var(--bg-hover)",
+              border: "1px solid var(--border)",
+              color: listening ? "#fff" : "var(--text-muted)",
+              borderRadius:"50%", width:40, height:40, cursor:"pointer",
+              display:"flex", alignItems:"center", justifyContent:"center", alignSelf:"flex-end",
+            }}>
+            {listening ? <MicOff size={16}/> : <Mic size={16}/>}
+          </button>
+        )}
         <button onClick={send} disabled={!input.trim()||!connected||streaming}
           style={{ background:"var(--accent-soft)", border:"none", color:"#fff",
             borderRadius:"50%", width:40, height:40, cursor:"pointer",

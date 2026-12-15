@@ -10,20 +10,100 @@ import ProjectsPanel from "./components/ProjectsPanel";
 import PinnedPanel   from "./components/PinnedPanel";
 import RunPodPanel   from "./components/RunPodPanel";
 
+const INITIAL_MSG = {
+  role: "assistant",
+  content: "Merhaba! Ben Mert Swarm koordinatörüyüm. Ne yapmamı istiyorsun?",
+  agent: "Koordinatör",
+};
+
+function loadSessions() {
+  try {
+    const raw = localStorage.getItem("mert_swarm_sessions_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch { /* ignore */ }
+  return [{ id: `chat-${Date.now()}`, title: "Yeni Sohbet", updatedAt: Date.now(), messages: [INITIAL_MSG] }];
+}
+
 export default function App() {
   const [activeNav, setActiveNav] = useState("new");
+  const [sessions, setSessions] = useState(loadSessions);
+  const [activeSessionId, setActiveSessionId] = useState(() => loadSessions()[0].id);
   const { agentStatus, connected, authError, streamBuffer, streaming, lastError, sendMessage } = useSwarm();
+
+  const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
+
+  function persistSessions(next) {
+    setSessions(next);
+    try { localStorage.setItem("mert_swarm_sessions_v1", JSON.stringify(next.slice(0, 30))); } catch { /* ignore */ }
+  }
+
+  function handleMessagesChange(updater) {
+    setSessions((prev) => {
+      const next = prev.map((s) => {
+        if (s.id !== activeSession.id) return s;
+        const msgs = typeof updater === "function" ? updater(s.messages) : updater;
+        const firstUser = msgs.find((m) => m.role === "user");
+        const title = firstUser ? firstUser.content.slice(0, 34).trim() : s.title;
+        return { ...s, title: title || "Yeni Sohbet", updatedAt: Date.now(), messages: msgs };
+      });
+      try { localStorage.setItem("mert_swarm_sessions_v1", JSON.stringify(next.slice(0, 30))); } catch { /* ignore */ }
+      return next;
+    });
+  }
+
+  function handleNewChat() {
+    const fresh = { id: `chat-${Date.now()}`, title: "Yeni Sohbet", updatedAt: Date.now(), messages: [INITIAL_MSG] };
+    persistSessions([fresh, ...sessions]);
+    setActiveSessionId(fresh.id);
+    setActiveNav("new");
+    try {
+      const key = new URLSearchParams(window.location.search).get("api_key") || localStorage.getItem("mert_swarm_api_key") || "";
+      if (key) {
+        fetch("/api/reset", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-api-key": key },
+          body: JSON.stringify({ role: null }),
+        }).catch(() => {});
+      }
+    } catch { /* ignore */ }
+  }
+
+  function handleSelectSession(id) {
+    setActiveSessionId(id);
+    setActiveNav("new");
+  }
+
+  function handleDeleteSession(id) {
+    const remaining = sessions.filter((s) => s.id !== id);
+    if (remaining.length === 0) {
+      handleNewChat();
+      return;
+    }
+    persistSessions(remaining);
+    if (activeSession.id === id) setActiveSessionId(remaining[0].id);
+  }
 
   function handleLaunchPrompt(text) {
     setActiveNav("new");
     if (text && sendMessage) {
+      handleMessagesChange((prev) => [...prev, { role: "user", content: text }]);
       sendMessage("koordinator", text);
     }
   }
 
   return (
     <div style={{ display:"flex", height:"100vh", overflow:"hidden", background:"var(--bg-deep)" }}>
-      <LeftPanel onNav={setActiveNav} activeId={activeNav} />
+      <LeftPanel
+        onNav={(id) => (id === "new" ? handleNewChat() : setActiveNav(id))}
+        activeId={activeNav}
+        sessions={sessions}
+        activeSessionId={activeSession.id}
+        onSelectSession={handleSelectSession}
+        onDeleteSession={handleDeleteSession}
+      />
       <main style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden", minWidth:0 }}>
         {authError && activeNav !== "settings" && (
           <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
@@ -45,7 +125,16 @@ export default function App() {
         ) : activeNav === "runpod" ? (
           <RunPodPanel />
         ) : (
-          <ChatPanel onSend={sendMessage} streamBuffer={streamBuffer} streaming={streaming} connected={connected} lastError={lastError} />
+          <ChatPanel
+            messages={activeSession.messages}
+            onMessagesChange={handleMessagesChange}
+            sessionTitle={activeSession.title}
+            onSend={sendMessage}
+            streamBuffer={streamBuffer}
+            streaming={streaming}
+            connected={connected}
+            lastError={lastError}
+          />
         )}
       </main>
       <RightPanel agentStatus={agentStatus} />

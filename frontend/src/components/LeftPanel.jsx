@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { MessageSquarePlus, FolderGit2, Pin, Zap, Settings, Download, FolderOpen, Lock } from "lucide-react";
+import { MessageSquarePlus, FolderGit2, Pin, Zap, Settings, Download, FolderOpen, Lock, MessageSquare, Trash2 } from "lucide-react";
 
 // Arayüz denetiminde bulundu: "Projeler"/"Sabitlenmiş"/"RunPod A40" tıklanınca
 // App.jsx'te hiçbir ekrana bağlı değildi — "new" ile aynı sohbet ekranını
@@ -17,7 +17,7 @@ const NAV = [
   { icon: Settings,          label: "Ayarlar",      id: "settings" },
 ];
 
-export default function LeftPanel({ onNav, activeId }) {
+export default function LeftPanel({ onNav, activeId, sessions = [], activeSessionId, onSelectSession, onDeleteSession }) {
   const [syncStatus, setSyncStatus] = useState(null); // { kind: "info"|"ok"|"error", text }
   const [syncing, setSyncing] = useState(false);
 
@@ -64,7 +64,7 @@ export default function LeftPanel({ onNav, activeId }) {
         </div>
         <span style={{ fontWeight:800, fontSize:15, letterSpacing:"-0.3px" }}>Mert Swarm</span>
       </div>
-      <nav style={{ display:"flex", flexDirection:"column", gap:2, flex:1 }}>
+      <nav style={{ display:"flex", flexDirection:"column", gap:2 }}>
         {NAV.map(({ icon: Icon, label, id, disabled }) => {
           const active = activeId === id;
           return (
@@ -86,6 +86,41 @@ export default function LeftPanel({ onNav, activeId }) {
           );
         })}
       </nav>
+      {sessions.length > 0 && (
+        <div style={{ flex:1, overflowY:"auto", marginTop:10, paddingTop:10, borderTop:"1px solid var(--border)",
+          display:"flex", flexDirection:"column", gap:3, minHeight:0 }}>
+          <div style={{ fontSize:10, fontWeight:700, textTransform:"uppercase", letterSpacing:"0.6px",
+            color:"var(--text-dim)", padding:"0 8px 4px" }}>
+            Geçmiş Sohbetler
+          </div>
+          {sessions.map((s) => {
+            const isCur = activeId === "new" && s.id === activeSessionId;
+            return (
+              <div key={s.id} style={{
+                display:"flex", alignItems:"center", gap:6, padding:"6px 8px",
+                borderRadius:"var(--radius-sm)", cursor:"pointer",
+                background: isCur ? "var(--bg-hover)" : "transparent",
+                color: isCur ? "var(--text-main)" : "var(--text-muted)", fontSize:12,
+              }} onClick={() => onSelectSession?.(s.id)}>
+                <MessageSquare size={13} style={{ flexShrink:0, opacity:0.75 }} />
+                <span style={{ flex:1, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
+                  {s.title}
+                </span>
+                {sessions.length > 1 && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); onDeleteSession?.(s.id); }}
+                    title="Sohbeti sil"
+                    style={{ border:"none", background:"transparent", color:"var(--text-dim)",
+                      cursor:"pointer", padding:2, display:"flex", alignItems:"center" }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
       <div style={{ display:"flex", flexDirection:"column", gap:4, marginTop:"auto" }}>
         <button onClick={handleSaveToPc} disabled={syncing} title="Projeyi yerel bir klasöre indir" style={{
           display:"flex", alignItems:"center", gap:8, padding:"8px 10px",
