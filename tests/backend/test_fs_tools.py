@@ -254,3 +254,56 @@ async def test_delete_root_refused(tmp_worktree):
 async def test_delete_file_path_traversal(tmp_worktree):
     result = await delete_file("../../etc/passwd", tmp_worktree)
     assert not result.ok
+
+
+class TestRegisterTools:
+    """register_tools() -> merkezi registry entegrasyonu."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_registry(self):
+        from backend.tools import registry
+        registry.unregister_all()
+        yield
+        registry.unregister_all()
+
+    def test_registers_all_eight_functions(self):
+        from backend.tools import fs_tools, registry
+
+        fs_tools.register_tools()
+        for name in (
+            "create_project_dir", "list_files", "glob_search", "grep_search",
+            "read_file", "write_file", "edit_file", "move_or_copy", "delete_file",
+        ):
+            assert name in registry.TOOL_REGISTRY
+
+    def test_mutating_ops_restricted_to_coder_roles(self):
+        from backend.agents.roles import AgentRole
+        from backend.tools import fs_tools, registry
+
+        fs_tools.register_tools()
+        for name in ("write_file", "edit_file", "move_or_copy", "delete_file", "create_project_dir"):
+            allowed = registry.TOOL_REGISTRY[name].allowed_roles
+            assert allowed == {AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4}
+
+    def test_read_only_ops_available_to_every_role_with_fs_access(self):
+        from backend.agents.roles import AGENTS, AgentRole
+        from backend.tools import fs_tools, registry
+
+        fs_tools.register_tools()
+        expected = frozenset(
+            role for role, defn in AGENTS.items() if "fs_tools" in defn.allowed_tool_roles
+        )
+        assert registry.TOOL_REGISTRY["read_file"].allowed_roles == expected
+        assert AgentRole.KK in expected  # KK denetim amaçlı okuyabilmeli
+
+    @pytest.mark.asyncio
+    async def test_dispatch_tool_call_denies_kk_write_file(self):
+        from backend.agents.roles import AgentRole
+        from backend.tools import fs_tools, registry
+
+        fs_tools.register_tools()
+        result = await registry.dispatch_tool_call(
+            AgentRole.KK, "write_file", {"path": "x.txt", "content": "y"}, worktree_root="/tmp"
+        )
+        assert not result.ok
+        assert result.exit_code == 403

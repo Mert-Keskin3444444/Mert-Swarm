@@ -252,3 +252,205 @@ async def delete_file(path: str, worktree_root: str) -> ToolResult:
         return ToolResult(True, f"Silindi: {path}")
     except Exception as e:  # noqa: BLE001
         return ToolResult(False, str(e), 1)
+
+
+def register_tools() -> None:
+    """fs_tools fonksiyonlarını merkezi registry'ye kaydeder.
+
+    `worktree_root` hiçbir şemada model parametresi olarak YER ALMAZ:
+    `requires_worktree=True` (varsayılan) ile `dispatch_tool_call` tarafından
+    sunucu tarafında enjekte edilir.
+
+    Mutasyon içeren fonksiyonlar (create_project_dir/write_file/edit_file/
+    move_or_copy/delete_file) sadece kod yazan rollere (H1-H4) açılır;
+    salt-okunur fonksiyonlar (list_files/glob_search/grep_search/read_file)
+    fs_tools'a erişimi olan her role açıktır (ör. KK/Y2 denetim amaçlı okur).
+    """
+    from backend.agents.roles import AGENTS, AgentRole
+    from backend.tools.registry import ToolSpec, register
+
+    module_roles = frozenset(
+        role for role, defn in AGENTS.items() if "fs_tools" in defn.allowed_tool_roles
+    )
+    write_roles = frozenset({AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4}) & module_roles
+
+    register(ToolSpec(
+        name="create_project_dir",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "create_project_dir",
+                "description": "Worktree içinde (gerekirse ara dizinlerle birlikte) dizin oluşturur.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        },
+        handler=create_project_dir,
+        allowed_roles=write_roles,
+    ))
+    register(ToolSpec(
+        name="list_files",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "list_files",
+                "description": "Bir dizinin içeriğini listeler.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "recursive": {"type": "boolean", "default": False},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        handler=list_files,
+        allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="glob_search",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "glob_search",
+                "description": "Glob desenine uyan yolları worktree köküne göre listeler (ör. '**/*.py').",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"pattern": {"type": "string"}},
+                    "required": ["pattern"],
+                },
+            },
+        },
+        handler=glob_search,
+        allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="grep_search",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "grep_search",
+                "description": "path altındaki metin dosyalarında regex araması yapar.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string"},
+                        "path": {"type": "string", "default": "."},
+                        "max_results": {"type": "integer", "default": _MAX_GREP_RESULTS},
+                    },
+                    "required": ["pattern"],
+                },
+            },
+        },
+        handler=grep_search,
+        allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="read_file",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Dosyayı okur; start_line/end_line verilirse 1-indeksli kapsayıcı aralığı döner.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "start_line": {"type": "integer"},
+                        "end_line": {"type": "integer"},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        handler=read_file,
+        allowed_roles=module_roles,
+    ))
+    register(ToolSpec(
+        name="write_file",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Dosyaya içerik yazar (atomik: önce .tmp'ye yazıp rename eder).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        handler=write_file,
+        allowed_roles=write_roles,
+        mutates_fs=True,
+    ))
+    register(ToolSpec(
+        name="edit_file",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "old_text'i new_text ile değiştirir (replace_all=False iken tam olarak bir eşleşme şart).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "old_text": {"type": "string"},
+                        "new_text": {"type": "string"},
+                        "replace_all": {"type": "boolean", "default": False},
+                    },
+                    "required": ["path", "old_text", "new_text"],
+                },
+            },
+        },
+        handler=edit_file,
+        allowed_roles=write_roles,
+        mutates_fs=True,
+    ))
+    register(ToolSpec(
+        name="move_or_copy",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "move_or_copy",
+                "description": "src'yi dst'ye taşır veya kopyalar (mode: 'move' | 'copy').",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "src": {"type": "string"},
+                        "dst": {"type": "string"},
+                        "mode": {"type": "string", "enum": ["move", "copy"], "default": "move"},
+                    },
+                    "required": ["src", "dst"],
+                },
+            },
+        },
+        handler=move_or_copy,
+        allowed_roles=write_roles,
+        mutates_fs=True,
+    ))
+    register(ToolSpec(
+        name="delete_file",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "delete_file",
+                "description": "Dosyayı veya dizini (recursive) siler. Worktree kökünün kendisi silinemez.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        },
+        handler=delete_file,
+        allowed_roles=write_roles,
+        mutates_fs=True,
+    ))
