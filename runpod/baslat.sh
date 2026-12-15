@@ -298,18 +298,50 @@ _ui_build() {
   fi
   cd "$WORKSPACE" || true
 }
+# Mert'in canlı bulgusu (2026-12-15): koyu arka plan üstünde tüm yazılar
+# siyah görünüyordu. Kök neden burada: pod sık sık ("tek pod/tek GPU"
+# ihlali sırasında çok sayıda pod açılıp kapanırken) kısa ömürlü olunca,
+# arka planda başlatılan _ui_build HİÇ BİTEMEDEN pod değişebiliyor — vite
+# build'i önce eski dist/'i boşaltır (emptyOutDir), sonra yeni dosyaları
+# yazar; pod bu ikisinin ARASINDA kesilirse kalıcı volume'de index.html
+# var ama onun referans verdiği hash'li .css/.js dosyaları eksik/boş kalır.
+# FastAPI StaticFiles eksik dosyaya 404 döner, tarayıcı stylesheet'i hiç
+# uygulayamaz — html/body için inline stiller (background: var(--bg-deep))
+# zaten :root'taki CSS custom property'den geldiği için (bir önceki geçerli
+# yüklemeden kalıntı/cache DEĞİL, gerçek karşılaşılan durum budur) arka plan
+# doğru görünse bile metin rengi (global.css'in color kuralı) hiç uygulanmaz.
+# Bu yüzden "dist var mı" tek başına yeterli değil — dist'in index.html'inin
+# referans verdiği TÜM /assets/ dosyalarının gerçekten diskte ve dolu
+# olduğu da doğrulanmalı; değilse bozuk sayılıp SENKRON yeniden build edilir.
+_dist_is_valid() {
+  local index="$WORKSPACE/frontend/dist/index.html"
+  [ -s "$index" ] || return 1
+  local rel
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    [ -s "$WORKSPACE/frontend/dist${rel}" ] || return 1
+  done < <(grep -oE '(src|href)="/assets/[^"]+"' "$index" | sed -E 's/^[a-z]+="//; s/"$//')
+  return 0
+}
+DIST_VALID=0
+[ -d "$WORKSPACE/frontend/dist" ] && _dist_is_valid && DIST_VALID=1
+if [ "$SKIP_UI" = "1" ] && [ "$DIST_VALID" = "0" ]; then
+  echo "[3/6] frontend_hash eşleşiyor ama dist bozuk/eksik (yarım kalmış önceki build) — yine de yeniden build edilecek."
+  SKIP_UI=0
+fi
+
 if [ "$SKIP_UI" = "1" ]; then
-  echo "[3/6] UI bağımlılıkları/kaynağı değişmedi, build atlanıyor (frontend/dist mevcut)."
+  echo "[3/6] UI bağımlılıkları/kaynağı değişmedi, build atlanıyor (frontend/dist mevcut ve geçerli)."
   stage "frontend build atlandı (adım 3/6, SKIP_UI=1)"
-elif [ -d "$WORKSPACE/frontend/dist" ]; then
-  echo "[3/6] UI yeniden inşa gerekiyor ama ESKİ dist zaten mevcut — arka planda build ediliyor, uvicorn bekletilmeyecek (log: $UI_BUILD_LOG)."
+elif [ "$DIST_VALID" = "1" ]; then
+  echo "[3/6] UI yeniden inşa gerekiyor ama ESKİ dist zaten mevcut VE geçerli — arka planda build ediliyor, uvicorn bekletilmeyecek (log: $UI_BUILD_LOG)."
   ( _ui_build; stage "frontend build (arka plan) tamamlandı" ) &
   UI_BUILD_PID=$!
-  stage "frontend build arka planda başlatıldı (adım 3/6, PID $UI_BUILD_PID) — eski dist bu arada serve ediliyor"
+  stage "frontend build arka planda başlatıldı (adım 3/6, PID $UI_BUILD_PID) — eski (ama geçerli) dist bu arada serve ediliyor"
 else
-  echo "[3/6] UI build kontrol ediliyor (gerçek ilk açılış, serve edilecek içerik yok — senkron bekleniyor)..."
+  echo "[3/6] UI build kontrol ediliyor (dist yok ya da bozuk — serve edilecek geçerli içerik yok, senkron bekleniyor)..."
   _ui_build
-  stage "frontend build hazır (adım 3/6, senkron — ilk açılış)"
+  stage "frontend build hazır (adım 3/6, senkron — dist yok/bozuktu)"
 fi
 
 # (vLLM supervisor zaten yukarıda, adım 1'in hemen ardından başlatıldı —

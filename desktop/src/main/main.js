@@ -291,12 +291,20 @@ async function autoWakeAndConnect(onRetry = false) {
         (msg) => sendLoadingStatus(msg),
         cfg.backendApiKey
       );
+      // Mert'in canlı bulgusu: `cfg.runpodUrl || ...üret` burada yanlıştı —
+      // ensurePodRunning() GPU kapasitesi/EXITED pod gibi nedenlerle YENİ bir
+      // podId döndürebilir (eski pod artık yok), ama kayıtlı eski cfg.runpodUrl
+      // hâlâ ESKİ (artık ölü) podId'nin adresini taşıyordu ve öncelik ona
+      // veriliyordu — bu yüzden backend'e hiç ulaşılamıyor/404 alınıyordu.
+      // Bu akış (ensurePodRunning çağrıldı) zaten pod yönetimini App'e
+      // bırakmış demektir — dönen podId her zaman otoriter kabul edilir,
+      // eski cfg.runpodUrl burada asla kullanılmaz, üzerine hemen yazılır.
       cfg.podId = podId;
+      cfg.runpodUrl = `https://${podId}-${BACKEND_PORT}.proxy.runpod.net`;
       saveConfig(cfg);
       sendLoadingStep("pod", true);
 
-      // RunPod proxy URL'i oluştur (kayıtlı URL varsa kullan, yoksa üret)
-      const backendUrl = cfg.runpodUrl || `https://${podId}-${BACKEND_PORT}.proxy.runpod.net`;
+      const backendUrl = cfg.runpodUrl;
 
       // Adım 2: vLLM + backend hazır olana kadar bekle
       sendLoadingStep("vllm");
