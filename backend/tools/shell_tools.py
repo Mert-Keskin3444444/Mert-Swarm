@@ -31,7 +31,12 @@ def _service_dir(worktree_root: str, name: str) -> Path:
     return root / _RUNTIME_DIRNAME / "services" / name
 
 
-def _pid_alive(pid: int) -> bool:
+def _pid_alive(pid: int | None) -> bool:
+    """`pid` None/eksik/bozuk ise (ör. elle düzenlenmiş veya eski şema meta.json)
+    `os.kill` TypeError fırlatır — bu, service_status/stop_service'i yakalanmamış
+    bir istisnayla çökertiyordu. Böyle bir pid asla "canlı" sayılmaz."""
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
