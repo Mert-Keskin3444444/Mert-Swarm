@@ -29,6 +29,9 @@ jobs:
           pip install -r backend/requirements.txt
           pip install pytest pytest-asyncio ruff
 
+      - name: Install Playwright Chromium
+        run: playwright install --with-deps chromium
+
       - name: Lint (ruff)
         run: ruff check backend/ tests/
 
