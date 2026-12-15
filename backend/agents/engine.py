@@ -9,8 +9,14 @@ import httpx
 
 from backend.agents.roles import AGENTS, AgentDef, AgentRole
 from backend.db.database import create_task, update_task
+from backend.tools.registry import dispatch_tool_call, tools_for_role
+from backend.tools.sandbox import ToolResult
 
 MAX_HISTORY_MESSAGES = 40  # sistem promptu hariç, user+assistant çiftleri
+
+# Bir görevde model art arda kaç kez tool-call üretebilir (sonsuz döngü koruması
+# — ör. model aynı aracı hatalı argümanla tekrar tekrar çağırırsa).
+MAX_TOOL_ITERATIONS = 8
 
 # Kod yazan ajanların (H1-H4) izole git worktree'lerinin bulunduğu kök dizin.
 # RunPod'da kalıcı volume altında, her ajan sadece kendi alt dizinine kilitlenir.
@@ -82,11 +88,20 @@ class AgentRunner:
         self._lock = asyncio.Lock()
 
     def _trim_history(self) -> None:
-        """Sistem promptunu koru, geri kalanı MAX_HISTORY_MESSAGES ile sınırla (vLLM context limiti aşılmasın)."""
+        """Sistem promptunu koru, geri kalanı MAX_HISTORY_MESSAGES ile sınırla (vLLM context limiti aşılmasın).
+
+        Düz bir suffix-slice bir tool-calling grubunun (assistant(tool_calls) +
+        N "tool" mesajı) ortasına denk gelebilir: grubu üreten assistant mesajı
+        atılır ama ardındaki "tool" mesajları kalır — bu da bir sonraki LLM
+        çağrısında tool_call_id'si karşılıksız kalan geçersiz bir history'ye yol
+        açar. Kesimden sonra başta kalan yetim "tool" mesajlarını da düşürürüz.
+        """
         system_msg = self.history[0]
         rest = self.history[1:]
         if len(rest) > MAX_HISTORY_MESSAGES:
             rest = rest[-MAX_HISTORY_MESSAGES:]
+            while rest and rest[0].get("role") == "tool":
+                rest = rest[1:]
         self.history = [system_msg, *rest]
 
     @property
@@ -104,12 +119,37 @@ class AgentRunner:
             await update_task(task_id, "running")
             self.history.append({"role": "user", "content": prompt})
             self._trim_history()
+            role = self.defn.role
+            tools = tools_for_role(role) or None
+            worktree_root = worktree_root_for(role)
             try:
-                resp = await self.llm.chat(self.history)
-                reply = resp["choices"][0]["message"]["content"]
-                self.history.append({"role": "assistant", "content": reply})
-                await update_task(task_id, "done", result=reply)
-                return reply
+                for _ in range(MAX_TOOL_ITERATIONS):
+                    resp = await self.llm.chat(self.history, tools=tools)
+                    message = resp["choices"][0]["message"]
+                    tool_calls = message.get("tool_calls")
+                    if not tool_calls:
+                        reply = message.get("content") or ""
+                        self.history.append({"role": "assistant", "content": reply})
+                        await update_task(task_id, "done", result=reply)
+                        return reply
+                    self.history.append(message)
+                    for call in tool_calls:
+                        name = call["function"]["name"]
+                        try:
+                            args = json.loads(call["function"]["arguments"] or "{}")
+                        except (ValueError, TypeError) as e:
+                            result = ToolResult(False, f"Geçersiz tool argümanı JSON: {e}", 400)
+                        else:
+                            result = await dispatch_tool_call(role, name, args, worktree_root)
+                        self.history.append({
+                            "role": "tool",
+                            "tool_call_id": call.get("id", ""),
+                            "content": json.dumps(result.to_dict()),
+                        })
+                    self._trim_history()
+                error = f"Maksimum tool-calling iterasyonu ({MAX_TOOL_ITERATIONS}) aşıldı."
+                await update_task(task_id, "failed", result=error)
+                return error
             except Exception as e:
                 await update_task(task_id, "failed", result=str(e))
                 raise

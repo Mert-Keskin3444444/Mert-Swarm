@@ -75,3 +75,46 @@ async def test_find_symbol_not_found(tmp_worktree):
     result = await memory_tools.find_symbol("DoesNotExist", tmp_worktree)
     assert result.ok
     assert result.output == ""
+
+
+class TestRegisterTools:
+    """register_tools() -> merkezi registry entegrasyonu."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_registry(self):
+        from backend.tools import registry
+        registry.unregister_all()
+        yield
+        registry.unregister_all()
+
+    def test_registers_all_four_functions(self):
+        from backend.tools import registry
+
+        memory_tools.register_tools()
+        for name in ("save_memory", "search_memory", "list_decisions", "find_symbol"):
+            assert name in registry.TOOL_REGISTRY
+
+    def test_researcher_can_save_memory(self):
+        from backend.agents.roles import AgentRole
+        from backend.tools import registry
+
+        memory_tools.register_tools()
+        assert AgentRole.RESEARCHER in registry.TOOL_REGISTRY["save_memory"].allowed_roles
+
+    def test_pr_merge_has_no_memory_access(self):
+        from backend.agents.roles import AgentRole
+        from backend.tools import registry
+
+        memory_tools.register_tools()
+        for name in ("save_memory", "search_memory", "list_decisions", "find_symbol"):
+            assert AgentRole.PR_MERGE not in registry.TOOL_REGISTRY[name].allowed_roles
+
+    @pytest.mark.asyncio
+    async def test_dispatch_tool_call_denies_pr_merge_search_memory(self):
+        from backend.agents.roles import AgentRole
+        from backend.tools import registry
+
+        memory_tools.register_tools()
+        result = await registry.dispatch_tool_call(AgentRole.PR_MERGE, "search_memory", {"query": "x"})
+        assert not result.ok
+        assert result.exit_code == 403

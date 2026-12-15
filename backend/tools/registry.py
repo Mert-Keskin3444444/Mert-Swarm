@@ -60,6 +60,35 @@ def unregister_all() -> None:
     TOOL_REGISTRY.clear()
 
 
+# Her araç modülü kendi fonksiyonlarını `register_tools()` ile buraya kaydeder.
+# Uygulama başlangıcında (app.py lifespan) bu sırayla TEK SEFER çağrılır.
+_TOOL_MODULE_NAMES = (
+    "fs_tools",
+    "shell_tools",
+    "git_tools",
+    "web_tools",
+    "security_tools",
+    "memory_tools",
+    "swarm_tools",
+)
+
+
+def register_all_tools() -> None:
+    """Tüm araç modüllerinin `register_tools()`'unu çağırır (idempotent).
+
+    TOOL_REGISTRY zaten doluysa (ör. testlerde veya reload sırasında ikinci
+    çağrı) tekrar kayıt denemez — `register()` aynı ismi iki kez kaydetmeye
+    çalışırsa ValueError fırlatır, bu yüzden burada önce kontrol edilir.
+    """
+    import importlib
+
+    if TOOL_REGISTRY:
+        return
+    for module_name in _TOOL_MODULE_NAMES:
+        module = importlib.import_module(f"backend.tools.{module_name}")
+        module.register_tools()
+
+
 def tools_for_role(role: AgentRole) -> list[dict[str, Any]]:
     """vLLM'e gönderilecek `tools=[...]` listesi.
 

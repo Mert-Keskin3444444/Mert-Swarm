@@ -164,3 +164,28 @@ async def test_dispatch_tool_call_invalid_arguments_returns_400():
     result = await registry.dispatch_tool_call(AgentRole.H1, "strict", {})
     assert not result.ok
     assert result.exit_code == 400
+
+
+def test_register_all_tools_populates_registry_from_every_module():
+    """register_all_tools() tüm 7 modülün register_tools()'unu çağırıp TOOL_REGISTRY'yi doldurmalı."""
+    registry.register_all_tools()
+    registered = set(registry.TOOL_REGISTRY)
+    # Her modülden en az bir temsilci fonksiyon kayıtlı olmalı.
+    for expected in (
+        "create_project_dir", "read_file",  # fs_tools
+        "run_command",  # shell_tools
+        "git_status",  # git_tools
+        "fetch_url",  # web_tools
+        "http_security_check",  # security_tools
+        "save_memory", "find_symbol",  # memory_tools
+        "create_task",  # swarm_tools
+    ):
+        assert expected in registered, f"{expected} kayıtlı değil"
+
+
+def test_register_all_tools_is_idempotent():
+    """Zaten dolu bir TOOL_REGISTRY'ye ikinci çağrı ValueError fırlatmamalı (no-op)."""
+    registry.register_all_tools()
+    count = len(registry.TOOL_REGISTRY)
+    registry.register_all_tools()  # tekrar çağrı patlamamalı
+    assert len(registry.TOOL_REGISTRY) == count

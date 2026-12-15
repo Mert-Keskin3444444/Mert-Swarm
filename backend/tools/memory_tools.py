@@ -189,3 +189,107 @@ async def find_symbol(name: str, worktree_root: str) -> ToolResult:
         return ToolResult(False, str(e), 1)
     finally:
         await db.close()
+
+
+def register_tools() -> None:
+    """memory_tools fonksiyonlarını merkezi registry'ye kaydeder.
+
+    `save_memory` (yazma) H1-H4 + yönetim rolleri (GM/Y1/Y2/Koordinatör) ile
+    birlikte Araştırmacı'ya da açıktır (Y2 mimari notu: "Araştırmacı ->
+    yazma, kararları kaydet"). Salt-okunur fonksiyonlar (search_memory/
+    list_decisions/find_symbol) memory_tools'a erişimi olan her role açıktır
+    (KK/Hata Ayıklayıcı dahil, denetim amaçlı okur).
+
+    `find_symbol` tek `requires_worktree=True` fonksiyondur (worktree içindeki
+    .py dosyalarını tarar); diğerleri worktree'den bağımsızdır.
+    """
+    from backend.agents.roles import AGENTS, AgentRole
+    from backend.tools.registry import ToolSpec, register
+
+    module_roles = frozenset(
+        role for role, defn in AGENTS.items() if "memory_tools" in defn.allowed_tool_roles
+    )
+    write_roles = frozenset({
+        AgentRole.H1, AgentRole.H2, AgentRole.H3, AgentRole.H4,
+        AgentRole.GM, AgentRole.Y1, AgentRole.Y2, AgentRole.COORDINATOR,
+        AgentRole.RESEARCHER,
+    }) & module_roles
+
+    register(ToolSpec(
+        name="save_memory",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "save_memory",
+                "description": "Bir notu kalıcı hafızaya kaydeder (tam metin arama ile indekslenir).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "agent": {"type": "string"},
+                        "content": {"type": "string"},
+                        "kind": {"type": "string", "default": "note"},
+                    },
+                    "required": ["agent", "content"],
+                },
+            },
+        },
+        handler=save_memory,
+        allowed_roles=write_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="search_memory",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "search_memory",
+                "description": "Hafızada tam metin arama yapar, en alakalı sonuçları döner.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer", "default": 20},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        handler=search_memory,
+        allowed_roles=module_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="list_decisions",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "list_decisions",
+                "description": "kind='decision' olarak kaydedilmiş notları en yeniden eskiye listeler.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"limit": {"type": "integer", "default": 50}},
+                    "required": [],
+                },
+            },
+        },
+        handler=list_decisions,
+        allowed_roles=module_roles,
+        requires_worktree=False,
+    ))
+    register(ToolSpec(
+        name="find_symbol",
+        openai_schema={
+            "type": "function",
+            "function": {
+                "name": "find_symbol",
+                "description": "Worktree içindeki class/def tanımlarını tarar, verilen sembol adıyla eşleşenleri döner.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"],
+                },
+            },
+        },
+        handler=find_symbol,
+        allowed_roles=module_roles,
+    ))

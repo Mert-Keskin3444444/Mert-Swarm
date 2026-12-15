@@ -1,4 +1,5 @@
 """Ajan motoru unit testleri — mock LLM ile."""
+import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -92,3 +93,140 @@ async def test_agent_runner_mock_llm():
         result = await runner.run_task("task-123", "Merhaba, ne yapıyorsun?")
         assert "tamamlandı" in result
         assert runner.status == "idle"
+
+
+def test_trim_history_does_not_orphan_tool_messages(monkeypatch):
+    """Kesim noktası bir tool-calling grubunun ortasına denk gelip grubu üreten
+    assistant(tool_calls) mesajını atarsa, ardındaki yetim "tool" mesajları da
+    düşürülmeli (aksi halde bir sonraki LLM çağrısında tool_call_id'si
+    karşılıksız kalan geçersiz bir history oluşur)."""
+    import backend.agents.engine as engine_module
+
+    mock_llm = MagicMock()
+    runner = AgentRunner(AgentRole.H1, mock_llm)
+    runner.history = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "eski mesaj"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "sonuç 1"},
+        {"role": "tool", "tool_call_id": "c2", "content": "sonuç 2"},
+        {"role": "assistant", "content": "final"},
+    ]
+    # MAX_HISTORY_MESSAGES=2 -> suffix-slice son 2 mesajı alırdı:
+    # [tool(c2), assistant(final)] — assistant(tool_calls) atılmış, tool(c2) yetim kalırdı.
+    monkeypatch.setattr(engine_module, "MAX_HISTORY_MESSAGES", 2)
+    runner._trim_history()
+    roles = [m["role"] for m in runner.history]
+    assert roles == ["system", "assistant"]
+    assert runner.history[-1]["content"] == "final"
+
+
+async def _mock_db_patch():
+    """test_agent_runner_mock_llm'deki ile aynı db-mock context manager'ı üretir."""
+    mock_db = AsyncMock()
+    mock_db.__aenter__ = AsyncMock(return_value=mock_db)
+    mock_db.__aexit__ = AsyncMock(return_value=False)
+    mock_db.execute = AsyncMock()
+    mock_db.commit = AsyncMock()
+    return mock_db
+
+
+@pytest.mark.asyncio
+async def test_run_task_executes_tool_call_then_returns_final_reply():
+    """LLM önce bir tool_call döner, sonucu history'e eklenip LLM'e tekrar sorulmalı."""
+    from backend.tools.sandbox import ToolResult
+
+    tool_call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": '{"path": "x.txt"}'},
+    }
+    mock_llm = MagicMock()
+    mock_llm.chat = AsyncMock(side_effect=[
+        {"choices": [{"message": {
+            "role": "assistant", "content": None, "tool_calls": [tool_call],
+        }}]},
+        {"choices": [{"message": {"content": "Dosya okundu, görev bitti."}}]},
+    ])
+
+    with patch("backend.db.database.aiosqlite.connect") as mock_conn, \
+         patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "dosya içeriği")
+         )) as mock_dispatch:
+        mock_conn.return_value = await _mock_db_patch()
+
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        result = await runner.run_task("task-1", "x.txt dosyasını oku")
+
+        assert result == "Dosya okundu, görev bitti."
+        assert mock_llm.chat.await_count == 2
+        mock_dispatch.assert_awaited_once()
+        call_args = mock_dispatch.await_args.args
+        assert call_args[0] == AgentRole.H1
+        assert call_args[1] == "read_file"
+        assert call_args[2] == {"path": "x.txt"}
+        # Tool sonucu "tool" rolüyle history'e eklenmiş olmalı.
+        tool_messages = [m for m in runner.history if m.get("role") == "tool"]
+        assert len(tool_messages) == 1
+        assert json.loads(tool_messages[0]["content"]) == {"ok": True, "output": "dosya içeriği", "exit_code": 0}
+
+
+@pytest.mark.asyncio
+async def test_run_task_invalid_tool_arguments_json_reported_as_tool_error():
+    """Bozuk JSON argümanı dispatch_tool_call'a hiç gitmeden 400 ToolResult'a dönüşmeli."""
+    bad_call = {
+        "id": "call_2",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": "{not valid json"},
+    }
+    mock_llm = MagicMock()
+    mock_llm.chat = AsyncMock(side_effect=[
+        {"choices": [{"message": {
+            "role": "assistant", "content": None, "tool_calls": [bad_call],
+        }}]},
+        {"choices": [{"message": {"content": "Tamamdır."}}]},
+    ])
+
+    with patch("backend.db.database.aiosqlite.connect") as mock_conn, \
+         patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock()) as mock_dispatch:
+        mock_conn.return_value = await _mock_db_patch()
+
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        await runner.run_task("task-2", "bir şey yap")
+
+        mock_dispatch.assert_not_awaited()
+        tool_messages = [m for m in runner.history if m.get("role") == "tool"]
+        assert json.loads(tool_messages[0]["content"])["exit_code"] == 400
+
+
+@pytest.mark.asyncio
+async def test_run_task_respects_max_tool_iterations():
+    """Model sürekli tool_call üretirse MAX_TOOL_ITERATIONS'da durup hata döner (sonsuz döngü yok)."""
+    from backend.agents import engine as engine_module
+    from backend.tools.sandbox import ToolResult
+
+    tool_call = {
+        "id": "call_x",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": "{}"},
+    }
+    always_tool_call = {"choices": [{"message": {
+        "role": "assistant", "content": None, "tool_calls": [tool_call],
+    }}]}
+    mock_llm = MagicMock()
+    mock_llm.chat = AsyncMock(return_value=always_tool_call)
+
+    with patch("backend.db.database.aiosqlite.connect") as mock_conn, \
+         patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "ok")
+         )):
+        mock_conn.return_value = await _mock_db_patch()
+
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        result = await runner.run_task("task-3", "sonsuz döngü dene")
+
+        assert str(engine_module.MAX_TOOL_ITERATIONS) in result
+        assert mock_llm.chat.await_count == engine_module.MAX_TOOL_ITERATIONS

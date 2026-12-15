@@ -26,6 +26,8 @@ from backend.agents.engine import SwarmEngine
 from backend.agents.roles import AgentRole
 from backend.auto_sleep import idle_watcher, touch
 from backend.db.database import init_db
+from backend.tools import swarm_tools
+from backend.tools.registry import register_all_tools
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:8000")
 LLM_MODEL    = os.getenv("LLM_MODEL",    "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ")
@@ -50,7 +52,9 @@ engine: SwarmEngine | None = None
 async def lifespan(app: FastAPI):
     global engine
     await init_db()
+    register_all_tools()
     engine = SwarmEngine(LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)
+    swarm_tools.set_engine(engine)
     asyncio.create_task(idle_watcher())
     yield
     if engine:
