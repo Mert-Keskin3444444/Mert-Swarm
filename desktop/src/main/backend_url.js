@@ -23,4 +23,16 @@ function backendUrl(baseUrl, pathAndQuery) {
   return out.toString();
 }
 
-module.exports = { apiKeyFromUrl, backendUrl };
+// Kullanıcının Ayarlar'da girdiği Backend API Key'i bir backend URL'ine
+// ?api_key=... olarak gömer — autoWakeAndConnect()'in ürettiği (podId+port'tan,
+// hiç api_key taşımayan) URL'e anahtarı eklemek, ya da Ayarlar'dan girilen
+// yeni bir anahtarla eskisinin üzerine yazmak için. apiKey boşsa URL'e
+// dokunulmaz (zaten taşıdığı api_key varsa — varsa — o korunur).
+function withApiKey(urlStr, apiKey) {
+  if (!apiKey) return urlStr;
+  const u = new URL(urlStr);
+  u.searchParams.set("api_key", apiKey);
+  return u.toString();
+}
+
+module.exports = { apiKeyFromUrl, backendUrl, withApiKey };
