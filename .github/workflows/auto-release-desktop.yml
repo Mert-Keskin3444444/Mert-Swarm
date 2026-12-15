@@ -1,0 +1,70 @@
+name: Auto Release Desktop
+
+# desktop/** main'e her değiştiğinde desktop/package.json'daki patch sürümünü
+# otomatik artırıp "v<sürüm>" tag'i atar. Bu tag, build-installer.yml'nin
+# `on: push: tags: ["v*.*.*"]` tetikleyicisini devreye sokar ve asıl
+# build+publish orada yapılır — burada sadece sürüm/tag yönetimi var.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+
+concurrency:
+  group: auto-release-desktop
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bump-and-tag:
+    # Bu job'ın kendi commit'i de desktop/** altında olduğu için [skip ci]
+    # olmadan sonsuz döngüye girer — commit mesajına [skip ci] eklenir ve
+    # burada da bir güvenlik önlemi olarak kontrol edilir.
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bump patch version
+        id: bump
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          OLD_VERSION=$(node -p "require('./package.json').version")
+          NEW_VERSION=$(node -e "
+            const [maj, min, patch] = process.argv[1].split('.').map(Number);
+            console.log(\`\${maj}.\${min}.\${patch + 1}\`);
+          " "$OLD_VERSION")
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.version = process.argv[1];
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          " "$NEW_VERSION"
+          echo "old_version=$OLD_VERSION" >> "$GITHUB_OUTPUT"
+          echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Commit version bump + tag
+        env:
+          NEW_VERSION: ${{ steps.bump.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add desktop/package.json
+          git commit -m "chore(desktop): v${NEW_VERSION} [skip ci]"
+          git tag "v${NEW_VERSION}"
+          git push origin HEAD:main
+          git push origin "v${NEW_VERSION}"
+
+      - name: Özet
+        env:
+          OLD_VERSION: ${{ steps.bump.outputs.old_version }}
+          NEW_VERSION: ${{ steps.bump.outputs.new_version }}
+        run: echo "desktop ${OLD_VERSION} -> ${NEW_VERSION} (tag v${NEW_VERSION} atıldı, build-installer.yml devralacak)"
