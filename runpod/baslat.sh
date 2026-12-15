@@ -102,16 +102,37 @@ if [ -d "$MODEL_DIR_WARM" ]; then
 fi
 stage "page-cache warmup başlatıldı (arka plan)"
 
-# 0. Dev araçları (idempotent, kalıcı /workspace/tools) — uv/pytest/ruff/mypy,
-#    Node/npm/pnpm/TypeScript/Vite, git, gh CLI, ripgrep, jq, sqlite3, ffmpeg, build-essential/cmake
-echo "[0/6] Geliştirme araçları kontrol ediliyor..."
+# 0. Dev araçları — Mert'in CANLI BUG bulgusu (2026-12-15, pod testi):
+#    tools_kurulum.sh (apt-get + gh/uv/node/pnpm/vite/... CLI araçları)
+#    SENKRON çalışıyordu ve her yeni pod açılışında 1-2dk sürüp uvicorn'un
+#    başlamasını gereksiz yere bekletiyordu — bu araçların HİÇBİRİ backend'i
+#    (uvicorn) çalıştırmak için gerekli değil, sadece geliştirme/CI/ileride
+#    gereken build adımları içindir. TEK istisna: git — adım 1'deki
+#    clone/fetch için şart. Bu yüzden SADECE git'in var olduğundan emin
+#    oluyoruz (çoğu RunPod image'ında zaten kurulu olduğu için bu kontrol
+#    o durumda anlık/no-op), geri kalan HER ŞEY arka planda kurulur ve
+#    uvicorn'u asla bloklamaz.
+echo "[0/6] git kontrol ediliyor (adım 1/6 için şart, gerisi arka planda kurulacak)..."
+if ! command -v git &>/dev/null; then
+  apt-get update -qq && apt-get install -y -qq git
+fi
+stage "git hazır (adım 0/6 ön kontrol)"
+
 if [ -f "$WORKSPACE/runpod/tools_kurulum.sh" ]; then
-  bash "$WORKSPACE/runpod/tools_kurulum.sh"
+  mkdir -p "$WORKSPACE/.swarm_runtime" 2>/dev/null
+  (
+    bash "$WORKSPACE/runpod/tools_kurulum.sh" >>"$WORKSPACE/.swarm_runtime/tools_kurulum.log" 2>&1
+    stage "tools_kurulum.sh (arka plan) tamamlandı"
+  ) &
+  TOOLS_KURULUM_PID=$!
+  stage "tools_kurulum.sh arka planda başlatıldı (adım 0/6, PID $TOOLS_KURULUM_PID) — uvicorn'u beklemiyor"
 elif [ -d "$WORKSPACE/.git" ]; then
   : # repo henüz klonlanmadıysa script de yok; ilk klon sonrası bir sonraki çalıştırmada devreye girer
+  stage "tools_kurulum.sh henüz yok (ilk klon bekleniyor, adım 0/6)"
+else
+  stage "tools_kurulum.sh atlandı — repo henüz yok (adım 0/6, ilk klon sonrası senkron çalışacak)"
 fi
 export PATH="/workspace/tools/uv:$HOME/.local/bin:$PATH"
-stage "tools_kurulum.sh tamamlandı (adım 0/6)"
 
 # 1. Repo — clone veya pull
 if [ ! -d "$WORKSPACE/.git" ]; then
