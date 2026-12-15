@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Send, Bot, User } from "lucide-react";
+import ModelSelector from "./ModelSelector";
 
 const ROLES = [
   { value:"koordinator", label:"Koordinatör" },
@@ -105,6 +106,9 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected }
           <Send size={16}/>
         </button>
       </div>
+
+      {/* Model Seçici — sohbet kutusunun hemen altında */}
+      <ModelSelector />
 
       {/* Durum çubuğu */}
       <div style={{ padding:"4px 16px", display:"flex", gap:12, background:"var(--bg-deep)",
