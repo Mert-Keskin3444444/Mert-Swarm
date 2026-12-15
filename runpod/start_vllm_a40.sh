@@ -44,11 +44,25 @@ echo "[vLLM] Quantization: $QUANTIZATION, max-model-len: $MAX_MODEL_LEN, tool-ca
 # garanti eder (bazı kütüphaneler config.json varken bile revizyon/etag
 # kontrolü için küçük bir HTTP isteği atabiliyor; offline bayrakları bunu
 # tamamen keser, soğuk başlangıçta gereksiz bekleme kalmaz).
+#
+# NOT: önceden `pip install "huggingface_hub[cli]"` + `huggingface-cli
+# download` kullanılıyordu. Güncel huggingface_hub artık "cli" extra'sını
+# sağlamıyor (pip sessizce sadece uyarı basıp devam ediyor) ve
+# `huggingface-cli` komutu kurulu gelmiyor ("command not found", exit 127)
+# — canlı A40 testinde (Kural Uyumcu bulgusu) yakalandı. `hf` komutu
+# huggingface_hub paketiyle birlikte gelir, ayrı extra gerekmez.
 if [ ! -f "$MODEL_DIR/config.json" ]; then
   echo "[vLLM] Model indiriliyor → $MODEL_DIR"
   mkdir -p "$MODEL_DIR"
-  pip install -q "huggingface_hub[cli]"
-  huggingface-cli download "$MODEL" --local-dir "$MODEL_DIR"
+  pip install -q -U huggingface_hub
+  hf download "$MODEL" --local-dir "$MODEL_DIR"
+  # Yukarıdaki satırlardan biri sessizce (set -e'yi atlatarak) başarısız
+  # olursa vLLM'in boş bir dizinle başlatılmaya çalışılmasını önlemek için
+  # açık bir son kontrol: config.json hâlâ yoksa burada gürültülü dur.
+  if [ ! -f "$MODEL_DIR/config.json" ]; then
+    echo "[vLLM] HATA: model indirilemedi, $MODEL_DIR/config.json yok. vLLM başlatılmıyor." >&2
+    exit 1
+  fi
 fi
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
