@@ -1,4 +1,5 @@
 """Ajan motoru unit testleri — mock LLM ile."""
+import asyncio
 import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -230,3 +231,71 @@ async def test_run_task_respects_max_tool_iterations():
 
         assert str(engine_module.MAX_TOOL_ITERATIONS) in result
         assert mock_llm.chat.await_count == engine_module.MAX_TOOL_ITERATIONS
+
+
+# ── SwarmEngine.dispatch() — delegasyon döngüsü + zaman aşımı koruması ──────
+
+@pytest.mark.asyncio
+async def test_dispatch_raises_on_delegation_cycle():
+    """A zaten aktif delegasyon zincirindeyken (ör. A->B devretmiş, B A'ya geri
+    devrediyor) dispatch() kilitlenmeden ÖNCE DelegationCycleError fırlatmalı."""
+    from backend.agents import engine as engine_module
+
+    mock_client = MagicMock()
+    mock_client.close = AsyncMock()
+    with patch("backend.agents.engine.LLMClient", return_value=mock_client), \
+         patch("backend.db.database.aiosqlite.connect") as mock_conn:
+        mock_conn.return_value = await _mock_db_patch()
+        engine = SwarmEngine("http://localhost:8000", "test-model")
+
+        token = engine_module._delegation_chain.set((AgentRole.H1, AgentRole.H2))
+        try:
+            with pytest.raises(engine_module.DelegationCycleError):
+                await engine.dispatch(AgentRole.H1, "geri devret")
+        finally:
+            engine_module._delegation_chain.reset(token)
+        await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_resets_chain_after_success():
+    """Başarılı bir dispatch'ten sonra zincir boşa dönmeli (kalıcı sızıntı olmamalı)."""
+    from backend.agents import engine as engine_module
+
+    mock_client = MagicMock()
+    mock_client.close = AsyncMock()
+    with patch("backend.agents.engine.LLMClient", return_value=mock_client), \
+         patch("backend.db.database.aiosqlite.connect") as mock_conn:
+        mock_conn.return_value = await _mock_db_patch()
+        engine = SwarmEngine("http://localhost:8000", "test-model")
+        engine.agents[AgentRole.H1].llm.chat = AsyncMock(return_value={
+            "choices": [{"message": {"content": "tamam"}}]
+        })
+        await engine.dispatch(AgentRole.H1, "görev")
+        assert engine_module._delegation_chain.get() == ()
+        await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_times_out_instead_of_hanging_forever(monkeypatch):
+    """run_task hiç dönmezse dispatch() DISPATCH_TIMEOUT'ta TimeoutError ile
+    çıkmalı — delegate_to_agent zinciri asılı kalmamalı."""
+    from backend.agents import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "DISPATCH_TIMEOUT", 0.05)
+    mock_client = MagicMock()
+    mock_client.close = AsyncMock()
+    with patch("backend.agents.engine.LLMClient", return_value=mock_client), \
+         patch("backend.db.database.aiosqlite.connect") as mock_conn:
+        mock_conn.return_value = await _mock_db_patch()
+        engine = SwarmEngine("http://localhost:8000", "test-model")
+
+        async def _hang(task_id, prompt):
+            await asyncio.sleep(10)
+
+        engine.agents[AgentRole.H1].run_task = _hang
+        with pytest.raises(TimeoutError):
+            await engine.dispatch(AgentRole.H1, "yavaş görev")
+        # Zaman aşımından sonra da zincir temizlenmiş olmalı.
+        assert engine_module._delegation_chain.get() == ()
+        await engine.close()

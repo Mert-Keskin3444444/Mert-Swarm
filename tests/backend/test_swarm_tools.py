@@ -87,6 +87,18 @@ async def test_delegate_to_agent_propagates_engine_error():
     assert "vLLM çöktü" in result.output
 
 
+@pytest.mark.asyncio
+async def test_delegate_to_agent_timeout_reports_504():
+    """engine.dispatch() DISPATCH_TIMEOUT'u aşarsa delegate_to_agent asılı kalmadan
+    temiz bir 504 ToolResult döner (bkz. backend.agents.engine.DISPATCH_TIMEOUT)."""
+    fake_engine = AsyncMock()
+    fake_engine.dispatch = AsyncMock(side_effect=TimeoutError())
+    swarm_tools.set_engine(fake_engine)
+    result = await swarm_tools.delegate_to_agent("h1", "şunu yap")
+    assert not result.ok
+    assert result.exit_code == 504
+
+
 # ── send_agent_message / read_agent_inbox ──────────────────────────────────
 
 @pytest.mark.asyncio
