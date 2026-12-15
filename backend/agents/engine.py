@@ -4,6 +4,7 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
 import httpx
@@ -42,6 +43,24 @@ DISPATCH_TIMEOUT = float(os.getenv("MERT_SWARM_DISPATCH_TIMEOUT", "180"))
 
 class DelegationCycleError(Exception):
     """delegate_to_agent zaten aktif olan bir role devretmeye çalışıldığında fırlatılır."""
+
+
+@asynccontextmanager
+async def _delegation_guard(role: AgentRole):
+    """`dispatch()` ve `stream_dispatch()`'in PAYLAŞTIĞI döngü tespiti + zaman
+    aşımı koruması (Y2 bulgusu: stream_dispatch bu korumayı tekrarlamıyordu —
+    WebSocket üzerinden de aynı A->B->A delegasyon döngüsüne girilebilirdi).
+    """
+    chain = _delegation_chain.get()
+    if role in chain:
+        path = " -> ".join(r.value for r in (*chain, role))
+        raise DelegationCycleError(f"Delegasyon döngüsü tespit edildi: {path}")
+    token = _delegation_chain.set((*chain, role))
+    try:
+        async with asyncio.timeout(DISPATCH_TIMEOUT):
+            yield
+    finally:
+        _delegation_chain.reset(token)
 
 
 def worktree_root_for(role: AgentRole) -> str | None:
@@ -313,23 +332,21 @@ class SwarmEngine:
         `delegate_to_agent` ile tetiklenen iç içe devirlerde döngü (A->B->A)
         tespit edilirse hemen reddedilir (kilitlenme yerine) ve her çağrı
         `DISPATCH_TIMEOUT` ile sınırlıdır (ör. beklenmeyen/farklı bir takılma).
+        Bu koruma `_delegation_guard` ile `stream_dispatch` ile PAYLAŞILIYOR.
         """
-        chain = _delegation_chain.get()
-        if role in chain:
-            path = " -> ".join(r.value for r in (*chain, role))
-            raise DelegationCycleError(f"Delegasyon döngüsü tespit edildi: {path}")
-        token = _delegation_chain.set((*chain, role))
-        try:
+        async with _delegation_guard(role):
             task_id = await create_task(role.value, prompt[:80], {"prompt": prompt})
             runner = self.agents[role]
-            return await asyncio.wait_for(runner.run_task(task_id, prompt), timeout=DISPATCH_TIMEOUT)
-        finally:
-            _delegation_chain.reset(token)
+            return await runner.run_task(task_id, prompt)
 
     async def stream_dispatch(self, role: AgentRole, prompt: str) -> AsyncIterator[str]:
-        runner = self.agents[role]
-        async for chunk in runner.stream_task(prompt):
-            yield chunk
+        """`dispatch()` ile aynı döngü tespiti + zaman aşımı korumasına sahip
+        streaming karşılığı (WebSocket üzerinden de A->B->A delegasyon
+        döngüsüne girilebildiği için `_delegation_guard` burada da zorunlu)."""
+        async with _delegation_guard(role):
+            runner = self.agents[role]
+            async for chunk in runner.stream_task(prompt):
+                yield chunk
 
     async def close(self):
         await self.llm.close()

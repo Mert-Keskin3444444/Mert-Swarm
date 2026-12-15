@@ -441,3 +441,54 @@ async def test_stream_task_respects_max_tool_iterations():
     full = "".join(chunks)
     assert str(engine_module.MAX_TOOL_ITERATIONS) in full
     assert runner.status == "idle"
+
+
+# ── SwarmEngine.stream_dispatch() — aynı döngü/timeout koruması paylaşılmalı ─
+
+@pytest.mark.asyncio
+async def test_stream_dispatch_raises_on_delegation_cycle():
+    """WebSocket girişi (stream_dispatch) de dispatch() ile aynı _delegation_guard'ı
+    kullanmalı — Y2 bulgusu: önceden stream_dispatch bu korumadan geçmiyordu."""
+    from backend.agents import engine as engine_module
+
+    mock_client = MagicMock()
+    mock_client.close = AsyncMock()
+    with patch("backend.agents.engine.LLMClient", return_value=mock_client), \
+         patch("backend.db.database.aiosqlite.connect") as mock_conn:
+        mock_conn.return_value = await _mock_db_patch()
+        engine = SwarmEngine("http://localhost:8000", "test-model")
+
+        token = engine_module._delegation_chain.set((AgentRole.H1, AgentRole.H2))
+        try:
+            with pytest.raises(engine_module.DelegationCycleError):
+                async for _ in engine.stream_dispatch(AgentRole.H1, "geri devret"):
+                    pass
+        finally:
+            engine_module._delegation_chain.reset(token)
+        await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_dispatch_times_out_instead_of_hanging_forever(monkeypatch):
+    """run_task karşılığı stream_task hiç bitmezse stream_dispatch de
+    DISPATCH_TIMEOUT'ta TimeoutError ile çıkmalı."""
+    from backend.agents import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "DISPATCH_TIMEOUT", 0.05)
+    mock_client = MagicMock()
+    mock_client.close = AsyncMock()
+    with patch("backend.agents.engine.LLMClient", return_value=mock_client), \
+         patch("backend.db.database.aiosqlite.connect") as mock_conn:
+        mock_conn.return_value = await _mock_db_patch()
+        engine = SwarmEngine("http://localhost:8000", "test-model")
+
+        async def _hang(prompt):
+            await asyncio.sleep(10)
+            yield "asla ulaşılmaz"
+
+        engine.agents[AgentRole.H1].stream_task = _hang
+        with pytest.raises(TimeoutError):
+            async for _ in engine.stream_dispatch(AgentRole.H1, "yavaş görev"):
+                pass
+        assert engine_module._delegation_chain.get() == ()
+        await engine.close()
