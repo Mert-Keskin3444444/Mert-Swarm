@@ -74,40 +74,89 @@ def worktree_root_for(role: AgentRole) -> str | None:
 #
 # Mert'in talimatı (canlı A40 doğrulamasındaki kritik bulgu üzerine): vLLM'in
 # native `--tool-call-parser hermes`'i, Qwen2.5-Coder-32B-AWQ'nun fine-tune
-# çıktısıyla (ör. `<tools>{"name":...}</tools>`, bazen de düz `<tool_call>`
-# etiketi ama hermes'in beklediğinden farklı bir iç yapıyla) her zaman
-# eşleşmiyor — bu durumda `message.tool_calls` None/boş dönüyor ama model
-# niyetini `content` alanına yazmış oluyor. roles.py'deki few-shot system
-# prompt eki modelin doğru formatı üretme olasılığını artırır (katman 1);
-# burası ise native parser'ın YAKALAYAMADIĞI durumlar için bir son çare
-# (katman 2) — ikisi birbirini tamamlar, biri yetmezse diğeri devreye girer.
-_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
-_TOOLS_BLOCK_RE = re.compile(r"<tools>\s*(\{.*?\})\s*</tools>", re.DOTALL)
+# çıktısıyla her zaman eşleşmiyor — bu durumda `message.tool_calls` None/boş
+# dönüyor ama model niyetini `content` alanına yazmış oluyor. roles.py'deki
+# few-shot system prompt eki modelin doğru formatı üretme olasılığını
+# artırır (katman 1); burası ise native parser'ın YAKALAYAMADIĞI durumlar
+# için bir son çare (katman 2).
+#
+# İLK SÜRÜM sadece `<tool_call>`/`<tools>` etiketlerini arıyordu — ama canlı
+# A40 testinde model ÜÇÜNCÜ bir varyant (`<|im_start|>\n{"name":...}\n`)
+# üretti ve o da kaçırıldı. Model format konusunda tutarsız: tek bir sabit
+# etikete güvenmek kırılgan. Bu yüzden artık ETİKETTEN TAMAMEN BAĞIMSIZ:
+# content içinde HERHANGİ bir yerde (hangi etiketle sarılmış olursa olsun,
+# ya da hiç sarılmamış olsa bile) dengeli süslü parantezli bir JSON nesnesi
+# arıyoruz; sadece `"name"` alanı o role tanınan BİLİNEN bir tool adıyla
+# eşleşenleri kabul ediyoruz (yanlış pozitifleri — rastgele bir JSON'un adı
+# tesadüfen "name" olması gibi — bu şekilde eleriz).
+def _iter_balanced_json_objects(text: str):
+    """`text` içindeki her `{` başlangıcından, string içindeki kaçışlı/alıntılı
+    süslü parantezleri doğru sayarak dengeli JSON nesnesi adaylarını yield eder.
+    Saran etiket umursanmaz — `<tool_call>{...}</tool_call>`, `<tools>{...}</tools>`,
+    `<|im_start|>{...}`, ya da düz metin ortasındaki `{...}`, hepsi yakalanır.
+    """
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i] != "{":
+            i += 1
+            continue
+        depth = 0
+        in_string = False
+        escape = False
+        j = i
+        while j < n:
+            ch = text[j]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        yield i, j + 1, text[i:j + 1]
+                        break
+            j += 1
+        else:
+            return  # dengelenmemiş süslü parantez — metnin geri kalanı taranmaz
+        i = j + 1
 
 
-def _parse_fallback_tool_calls(content: str | None) -> list[dict] | None:
-    """`content` içinde `<tool_call>{...}</tool_call>` ya da `<tools>{...}</tools>`
-    bloğu olarak gizlenmiş tool-call'ları ayrıştırır (native `tool_calls` alanı
-    boşken). Her eşleşmeye sentetik bir `id` verilir — gerçek bir tool_call_id
-    yoktur çünkü model bunu tool_calls alanı yerine content'e yazmıştır.
+def _parse_fallback_tool_calls(
+    content: str | None, known_tool_names: set[str] | None = None
+) -> list[dict] | None:
+    """`content` içinde, etiketten bağımsız olarak, `"name"` alanı bilinen bir
+    tool adıyla eşleşen JSON nesnelerini tool-call olarak ayrıştırır (native
+    `tool_calls` alanı boşken). `known_tool_names` verilmezse (ör. test
+    kolaylığı) herhangi bir `name` alanı kabul edilir — üretimde her zaman
+    o rolün görebildiği araç adları kümesi geçirilmelidir.
     """
     if not content:
         return None
-    matches = _TOOL_CALL_BLOCK_RE.findall(content) or _TOOLS_BLOCK_RE.findall(content)
-    if not matches:
-        return None
     calls: list[dict] = []
-    for i, raw in enumerate(matches):
+    for _, _, raw in _iter_balanced_json_objects(content):
         try:
             obj = json.loads(raw)
         except (ValueError, TypeError):
             continue
+        if not isinstance(obj, dict):
+            continue
         name = obj.get("name")
-        if not name:
+        if not name or not isinstance(name, str):
+            continue
+        if known_tool_names is not None and name not in known_tool_names:
             continue
         args = obj.get("arguments", {})
         calls.append({
-            "id": f"fallback_{i}",
+            "id": f"fallback_{len(calls)}",
             "type": "function",
             "function": {
                 "name": name,
@@ -117,13 +166,48 @@ def _parse_fallback_tool_calls(content: str | None) -> list[dict] | None:
     return calls or None
 
 
-def _strip_tool_call_blocks(content: str) -> str:
+def _strip_fallback_tool_call_json(content: str, known_tool_names: set[str] | None = None) -> str:
     """Fallback ayrıştırmadan sonra, history'e eklenecek assistant mesajından
-    ham `<tool_call>`/`<tools>` bloklarını temizler (model aynı metni bir
-    sonraki turda tekrar görüp kafası karışmasın diye)."""
-    stripped = _TOOL_CALL_BLOCK_RE.sub("", content)
-    stripped = _TOOLS_BLOCK_RE.sub("", stripped)
-    return stripped.strip()
+    eşleşen ham JSON nesnelerini çıkarır (saran etiketler — varsa — metinde
+    kalabilir, önemli olan model aynı tool-call JSON'unu bir sonraki turda
+    tekrar görmemesi)."""
+    spans: list[tuple[int, int]] = []
+    for start, end, raw in _iter_balanced_json_objects(content):
+        try:
+            obj = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        name = obj.get("name")
+        if not name or not isinstance(name, str):
+            continue
+        if known_tool_names is not None and name not in known_tool_names:
+            continue
+        spans.append((start, end))
+    if not spans:
+        return _strip_wrapper_tags(content).strip()
+    out = []
+    cursor = 0
+    for start, end in spans:
+        out.append(content[cursor:start])
+        cursor = end
+    out.append(content[cursor:])
+    return _strip_wrapper_tags("".join(out)).strip()
+
+
+_WRAPPER_TAG_RE = re.compile(
+    r"</?tool_call>|</?tools>|<\|im_start\|>|<\|im_end\|>", re.IGNORECASE
+)
+
+
+def _strip_wrapper_tags(text: str) -> str:
+    """JSON nesnesi çıkarıldıktan sonra geriye kalan boş saran etiketleri
+    (`<tool_call></tool_call>`, `<tools></tools>`, `<|im_start|>` vb.) temizler
+    — hangi etiketin kullanıldığı önceden bilinmediği için fallback ayrıştırıcı
+    etiket-bağımsız çalışıyor, ama temiz bir history için artık boş etiketler
+    ayrıca süpürülür."""
+    return _WRAPPER_TAG_RE.sub("", text)
 
 
 class LLMClient:
@@ -251,6 +335,9 @@ class AgentRunner:
             self._trim_history()
             role = self.defn.role
             tools = tools_for_role(role) or None
+            known_tool_names = (
+                {t.get("function", {}).get("name") for t in tools} - {None}
+            ) if tools else None
             worktree_root = worktree_root_for(role)
             try:
                 for _ in range(MAX_TOOL_ITERATIONS):
@@ -261,10 +348,10 @@ class AgentRunner:
                     if not tool_calls:
                         # Native hermes parser'ı yakalayamamış olabilir (bkz.
                         # modül üstü not) — content'i fallback olarak tara.
-                        fallback = _parse_fallback_tool_calls(content)
+                        fallback = _parse_fallback_tool_calls(content, known_tool_names)
                         if fallback:
                             tool_calls = fallback
-                            content = _strip_tool_call_blocks(content)
+                            content = _strip_fallback_tool_call_json(content, known_tool_names)
                     if not tool_calls:
                         self.history.append({"role": "assistant", "content": content})
                         await update_task(task_id, "done", result=content)
@@ -312,6 +399,9 @@ class AgentRunner:
             self._trim_history()
             role = self.defn.role
             tools = tools_for_role(role) or None
+            known_tool_names = (
+                {t.get("function", {}).get("name") for t in tools} - {None}
+            ) if tools else None
             worktree_root = worktree_root_for(role)
             try:
                 for _ in range(MAX_TOOL_ITERATIONS):
@@ -331,10 +421,10 @@ class AgentRunner:
                         # üstü not). Not: bu durumda ham <tool_call>/<tools>
                         # metni istemciye zaten akmış olur — geriye alınamaz,
                         # ama tool yine de doğru çalıştırılır.
-                        fallback = _parse_fallback_tool_calls(full_text)
+                        fallback = _parse_fallback_tool_calls(full_text, known_tool_names)
                         if fallback:
                             tool_calls = fallback
-                            full_text = _strip_tool_call_blocks(full_text)
+                            full_text = _strip_fallback_tool_call_json(full_text, known_tool_names)
 
                     if not tool_calls:
                         self.history.append({"role": "assistant", "content": full_text})

@@ -540,13 +540,40 @@ def test_parse_fallback_tool_calls_none_when_no_block():
     assert _parse_fallback_tool_calls("") is None
 
 
-def test_strip_tool_call_blocks_removes_tags():
-    from backend.agents.engine import _strip_tool_call_blocks
+def test_strip_fallback_tool_call_json_removes_json():
+    from backend.agents.engine import _strip_fallback_tool_call_json
 
     content = 'önce\n<tool_call>{"name": "a", "arguments": {}}</tool_call>\nsonra'
-    stripped = _strip_tool_call_blocks(content)
+    stripped = _strip_fallback_tool_call_json(content)
     assert "<tool_call>" not in stripped
+    assert '"name"' not in stripped
     assert "önce" in stripped and "sonra" in stripped
+
+
+def test_parse_fallback_tool_calls_untagged_im_start_variant():
+    """İkinci canlı A40 testinde görülen üçüncü format: hiçbir etiket yok,
+    sadece `<|im_start|>` sonrası düz JSON — tag-bağımsız tarayıcı bunu da
+    yakalamalı."""
+    from backend.agents.engine import _parse_fallback_tool_calls
+
+    content = '<|im_start|>\n{"name": "read_file", "arguments": {"path": "a.py"}}\n'
+    calls = _parse_fallback_tool_calls(content)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "read_file"
+
+
+def test_parse_fallback_tool_calls_filters_unknown_tool_names():
+    """`known_tool_names` verildiğinde, rolün göremediği/alakasız bir isimle
+    eşleşen JSON nesnesi (yanlış pozitif) elenmeli."""
+    from backend.agents.engine import _parse_fallback_tool_calls
+
+    content = '{"name": "unrelated_json_blob", "arguments": {}}'
+    assert _parse_fallback_tool_calls(content, {"read_file", "write_file"}) is None
+
+    content_known = '{"name": "read_file", "arguments": {"path": "a.py"}}'
+    calls = _parse_fallback_tool_calls(content_known, {"read_file", "write_file"})
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "read_file"
 
 
 @pytest.mark.asyncio
@@ -567,7 +594,10 @@ async def test_run_task_uses_fallback_parser_when_native_tool_calls_empty():
     ])
 
     with patch("backend.db.database.aiosqlite.connect") as mock_conn, \
-         patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch(
+             "backend.agents.engine.tools_for_role",
+             return_value=[{"type": "function", "function": {"name": "read_file"}}],
+         ), \
          patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
              return_value=ToolResult(True, "dosya içeriği")
          )) as mock_dispatch:
@@ -593,7 +623,10 @@ async def test_stream_task_uses_fallback_parser_when_native_tool_calls_empty():
         [{"type": "content", "text": "Dosya okundu."}],
     ])
 
-    with patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+    with patch(
+             "backend.agents.engine.tools_for_role",
+             return_value=[{"type": "function", "function": {"name": "read_file"}}],
+         ), \
          patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
              return_value=ToolResult(True, "dosya içeriği")
          )) as mock_dispatch:
