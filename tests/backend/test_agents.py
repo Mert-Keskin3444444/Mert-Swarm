@@ -637,3 +637,86 @@ async def test_stream_task_uses_fallback_parser_when_native_tool_calls_empty():
     assert "[tool_call] read_file" in full
     assert "Dosya okundu." in full
     mock_dispatch.assert_awaited_once_with(AgentRole.H1, "read_file", {"path": "x.txt"}, worktree_root_for(AgentRole.H1))
+
+
+class TestCleanHistoryMode:
+    """FAZ 3 — "Sıfır Şişme / Geçmişsiz Temiz Depolama": RAM geçmişi ~20-30
+    mesajla sınırlı, "yeni konu" sinyaliyle açıkça temizlenebilir olmalı."""
+
+    def test_default_max_history_messages_within_20_30_range(self):
+        from backend.agents import engine as engine_module
+
+        assert 20 <= engine_module.MAX_HISTORY_MESSAGES <= 30
+
+    @pytest.mark.asyncio
+    async def test_reset_history_clears_everything_but_system_prompt(self):
+        mock_llm = MagicMock()
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        runner.history = [
+            {"role": "system", "content": runner.defn.system_prompt},
+            {"role": "user", "content": "eski mesaj"},
+            {"role": "assistant", "content": "eski cevap"},
+        ]
+        await runner.reset_history()
+        assert runner.history == [{"role": "system", "content": runner.defn.system_prompt}]
+
+    @pytest.mark.asyncio
+    async def test_reset_history_waits_for_running_task_lock(self):
+        """reset_history, çalışan bir görevin kilidini bekler — görev bitmeden
+        history'nin altından çekilmesi yok."""
+        mock_llm = MagicMock()
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        runner.history.append({"role": "user", "content": "ekli mesaj"})
+
+        async def _hold_lock():
+            async with runner._lock:
+                await asyncio.sleep(0.05)
+
+        hold_task = asyncio.create_task(_hold_lock())
+        await asyncio.sleep(0.01)  # kilidin alındığından emin ol
+        await runner.reset_history()
+        await hold_task
+        assert runner.history == [{"role": "system", "content": runner.defn.system_prompt}]
+
+    @pytest.mark.asyncio
+    async def test_swarm_engine_reset_agent_resets_only_that_role(self):
+        engine = SwarmEngine.__new__(SwarmEngine)
+        engine.llm = MagicMock()
+        engine.agents = {
+            AgentRole.H1: AgentRunner(AgentRole.H1, engine.llm),
+            AgentRole.H2: AgentRunner(AgentRole.H2, engine.llm),
+        }
+        engine.agents[AgentRole.H1].history.append({"role": "user", "content": "h1 mesajı"})
+        engine.agents[AgentRole.H2].history.append({"role": "user", "content": "h2 mesajı"})
+
+        await engine.reset_agent(AgentRole.H1)
+
+        assert len(engine.agents[AgentRole.H1].history) == 1
+        assert len(engine.agents[AgentRole.H2].history) == 2
+
+    @pytest.mark.asyncio
+    async def test_swarm_engine_reset_all_agents_resets_every_role(self):
+        engine = SwarmEngine.__new__(SwarmEngine)
+        engine.llm = MagicMock()
+        engine.agents = {role: AgentRunner(role, engine.llm) for role in AgentRole}
+        for runner in engine.agents.values():
+            runner.history.append({"role": "user", "content": "mesaj"})
+
+        await engine.reset_all_agents()
+
+        for runner in engine.agents.values():
+            assert len(runner.history) == 1
+            assert runner.history[0]["role"] == "system"
+
+    def test_max_history_messages_configurable_via_env(self, monkeypatch):
+        """MERT_SWARM_MAX_HISTORY_MESSAGES env değişkeniyle override edilebilmeli."""
+        import importlib
+
+        monkeypatch.setenv("MERT_SWARM_MAX_HISTORY_MESSAGES", "20")
+        import backend.agents.engine as engine_module
+        importlib.reload(engine_module)
+        try:
+            assert engine_module.MAX_HISTORY_MESSAGES == 20
+        finally:
+            monkeypatch.delenv("MERT_SWARM_MAX_HISTORY_MESSAGES", raising=False)
+            importlib.reload(engine_module)

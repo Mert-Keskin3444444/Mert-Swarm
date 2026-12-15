@@ -15,7 +15,14 @@ from backend.db.database import create_task, update_task
 from backend.tools.registry import dispatch_tool_call, tools_for_role
 from backend.tools.sandbox import ToolResult
 
-MAX_HISTORY_MESSAGES = 40  # sistem promptu hariç, user+assistant çiftleri
+# FAZ 3 — "Sıfır Şişme / Geçmişsiz Temiz Depolama" (Mert'in talebi): chat
+# geçmişi RAM'de ~20-30 mesajla sınırlı tutulur (önceki değer 40'tı). Sadece
+# RAM'de yaşar — hiçbir yerde diske yazılmaz; oturum bitince (pod durunca
+# süreç tamamen söner) kendiliğinden kaybolur. "Yeni konuya geçilince"
+# açıkça silinmesi için bkz. `AgentRunner.reset_history()` /
+# `SwarmEngine.reset_agent()` / `reset_all_agents()` — ilgili API/WS ucunu
+# masaüstü istemci "yeni sohbet" eylemine bağlamalı (bkz. backend/api/app.py).
+MAX_HISTORY_MESSAGES = int(os.getenv("MERT_SWARM_MAX_HISTORY_MESSAGES", "24"))
 
 # Bir görevde model art arda kaç kez tool-call üretebilir (sonsuz döngü koruması
 # — ör. model aynı aracı hatalı argümanla tekrar tekrar çağırırsa).
@@ -301,6 +308,15 @@ class AgentRunner:
         self._current_task: str | None = None
         self._lock = asyncio.Lock()
 
+    async def reset_history(self) -> None:
+        """Geçmişi sistem promptu dışında tamamen temizler ("yeni konu" / Temiz
+        Mod sıfırlaması). O an çalışan bir görev varsa onu bozmamak için aynı
+        kilidi bekler — devam eden bir tool-calling döngüsünün ortasında
+        history'nin altından çekilmesi karışık/geçersiz bir duruma yol açardı.
+        """
+        async with self._lock:
+            self.history = [{"role": "system", "content": self.defn.system_prompt}]
+
     def _trim_history(self) -> None:
         """Sistem promptunu koru, geri kalanı MAX_HISTORY_MESSAGES ile sınırla (vLLM context limiti aşılmasın).
 
@@ -495,6 +511,14 @@ class SwarmEngine:
             "idle": idle,
             "timestamp": time.time(),
         }
+
+    async def reset_agent(self, role: AgentRole) -> None:
+        """Tek bir ajanın RAM geçmişini temizler (Temiz Mod — "yeni konu" sinyali)."""
+        await self.agents[role].reset_history()
+
+    async def reset_all_agents(self) -> None:
+        """Tüm ajanların RAM geçmişini temizler (ör. masaüstü "yeni sohbet" eylemi)."""
+        await asyncio.gather(*(runner.reset_history() for runner in self.agents.values()))
 
     async def dispatch(self, role: AgentRole, prompt: str) -> str:
         """Görevi ilgili ajana gönderir.
