@@ -16,8 +16,12 @@ const { resolveSafe } = require("./sync_guard");
 const { apiKeyFromUrl, backendUrl: _backendUrl, withApiKey } = require("./backend_url");
 
 // ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
-// Kullanıcı hiçbir şey yapmaz: açılışta ve her 10 dk'da bir kontrol edilir,
-// yeni sürüm varsa indirilir ve uygulama kendini yeniden başlatıp günceller.
+// Kullanıcı hiçbir şey yapmaz: açılışta ve her UPDATE_CHECK_INTERVAL_MS'de
+// bir kontrol edilir, yeni sürüm varsa indirilir ve uygulama kendini yeniden
+// başlatıp günceller. Mert'in talebiyle (daha hızlı algıla/güncelle) eski
+// 10 dakikalık aralık 90 saniyeye indirildi — otonom release pipeline bir
+// sürümü yayınladıktan birkaç dakika içinde açık istemciler de güncellenir.
+const UPDATE_CHECK_INTERVAL_MS = 90 * 1000;
 autoUpdater.autoDownload = true;
 autoUpdater.autoInstallOnAppQuit = true;
 autoUpdater.logger = console;
@@ -311,7 +315,7 @@ async function handleQuit(stopPodOnClose) {
 // ── App olayları ────────────────────────────────────────────────────────
 app.whenReady().then(() => {
   checkForUpdatesQuietly();
-  setInterval(checkForUpdatesQuietly, 10 * 60 * 1000); // her 10 dk bir kontrol
+  setInterval(checkForUpdatesQuietly, UPDATE_CHECK_INTERVAL_MS);
   autoWakeAndConnect();
 });
 
