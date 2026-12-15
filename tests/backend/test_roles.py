@@ -63,3 +63,21 @@ def test_agent_def_rejects_unknown_tool_module():
             system_prompt="x",
             allowed_tool_roles=frozenset({"not_a_real_module"}),
         )
+
+
+def test_tool_roles_get_hermes_tool_call_fewshot():
+    """Araştırmacı bulgusu: vLLM hermes parser Qwen2.5-Coder'ın gerçek çıktısıyla
+    uyuşmuyor. Araç erişimi olan her rolün system_prompt'u modeli doğru
+    `<tool_call>` formatına yönlendiren few-shot eki içermeli."""
+    for role, defn in AGENTS.items():
+        if defn.allowed_tool_roles:
+            assert "<tool_call>" in defn.system_prompt, role
+            assert "write_file" in defn.system_prompt, role  # örnek çağrı
+
+
+def test_roles_without_tool_access_have_no_fewshot_pollution():
+    """Hiç araç modülü görmeyen bir rol olsaydı (şu an hepsinin var) few-shot
+    eki eklenmemeli — allowed_tool_roles boşsa ekleme yapılmamalı."""
+    for role, defn in AGENTS.items():
+        if not defn.allowed_tool_roles:
+            assert "<tool_call>" not in defn.system_prompt, role
