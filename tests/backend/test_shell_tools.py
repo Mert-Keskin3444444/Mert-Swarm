@@ -1,0 +1,155 @@
+"""shell_tools unit testleri: kilitli run_command, servis yaşam döngüsü, BuildSlot."""
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from backend.tools.shell_tools import (
+    BuildSlot,
+    find_free_port,
+    read_service_logs,
+    run_command,
+    service_status,
+    start_service,
+    stop_service,
+)
+
+
+@pytest.fixture
+def worktree(tmp_path: Path) -> str:
+    return str(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_run_command_ok(worktree):
+    result = await run_command(["python3", "-c", "print('exit0')"], cwd=worktree, worktree_root=worktree)
+    assert result.ok
+    assert "exit0" in result.output
+
+
+@pytest.mark.asyncio
+async def test_run_command_timeout(worktree):
+    result = await run_command(
+        ["python3", "-c", "import time; time.sleep(10)"],
+        cwd=worktree,
+        worktree_root=worktree,
+        timeout=1,
+    )
+    assert not result.ok
+    assert result.exit_code == 124
+
+
+@pytest.mark.asyncio
+async def test_run_command_cwd_outside_worktree_rejected(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    sibling = tmp_path / "work-evil"
+    sibling.mkdir()
+    result = await run_command(["python3", "-c", "print('leak')"], cwd=str(sibling), worktree_root=str(root))
+    assert not result.ok
+    assert "worktree dışı" in result.output
+
+
+@pytest.mark.asyncio
+async def test_service_lifecycle_with_port(worktree):
+    port = find_free_port()
+    start = await start_service(
+        "web",
+        ["python3", "-m", "http.server", str(port), "--bind", "127.0.0.1"],
+        cwd=worktree,
+        worktree_root=worktree,
+        port=port,
+        startup_timeout=15,
+    )
+    assert start.ok, start.output
+
+    status = await service_status("web", worktree)
+    assert status.ok
+
+    again = await start_service(
+        "web", ["python3", "-m", "http.server", str(port)], cwd=worktree, worktree_root=worktree
+    )
+    assert not again.ok
+    assert "zaten çalışıyor" in again.output
+
+    logs = await read_service_logs("web", worktree)
+    assert logs.ok
+
+    stop = await stop_service("web", worktree)
+    assert stop.ok
+
+    status_after = await service_status("web", worktree)
+    assert not status_after.ok
+
+
+@pytest.mark.asyncio
+async def test_service_lifecycle_without_port(worktree):
+    start = await start_service(
+        "sleeper", ["python3", "-c", "import time; time.sleep(30)"], cwd=worktree, worktree_root=worktree
+    )
+    assert start.ok, start.output
+    stop = await stop_service("sleeper", worktree)
+    assert stop.ok
+
+
+@pytest.mark.asyncio
+async def test_stop_service_unknown_name(worktree):
+    result = await stop_service("yok-boyle-bir-sey", worktree)
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_read_service_logs_unknown_name(worktree):
+    result = await read_service_logs("yok-boyle-bir-sey", worktree)
+    assert not result.ok
+
+
+@pytest.mark.asyncio
+async def test_start_service_crash_reported(worktree):
+    result = await start_service(
+        "crasher", ["python3", "-c", "import sys; sys.exit(1)"], cwd=worktree, worktree_root=worktree
+    )
+    assert not result.ok
+    assert "başlatılamadı" in result.output
+
+
+@pytest.mark.asyncio
+async def test_build_slot_limits_concurrency(tmp_path):
+    root = str(tmp_path)
+    order: list[str] = []
+
+    async def worker(label: str):
+        async with BuildSlot(root, max_concurrent=1, timeout=10, poll_interval=0.05):
+            order.append(f"{label}-start")
+            await asyncio.sleep(0.3)
+            order.append(f"{label}-end")
+
+    await asyncio.gather(worker("a"), worker("b"))
+
+    # Tek slot olduğundan ikinci worker, birincisi bitmeden başlayamamalı.
+    assert order in (["a-start", "a-end", "b-start", "b-end"], ["b-start", "b-end", "a-start", "a-end"])
+
+
+@pytest.mark.asyncio
+async def test_build_slot_timeout(tmp_path):
+    root = str(tmp_path)
+
+    async def hold():
+        async with BuildSlot(root, max_concurrent=1, timeout=10, poll_interval=0.05):
+            await asyncio.sleep(1.0)
+
+    holder = asyncio.create_task(hold())
+    await asyncio.sleep(0.1)
+    with pytest.raises(TimeoutError):
+        async with BuildSlot(root, max_concurrent=1, timeout=0.3, poll_interval=0.05):
+            pass
+    await holder
+
+
+def test_find_free_port_is_bindable():
+    import socket
+
+    port = find_free_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port))
