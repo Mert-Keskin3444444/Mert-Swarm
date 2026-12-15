@@ -23,6 +23,27 @@ function checkForUpdatesQuietly() {
   autoUpdater.checkForUpdates().catch((e) => console.error("[auto-update] kontrol hatası:", e.message));
 }
 
+// Repo PRIVATE olduğu için electron-updater'ın varsayılan "github" sağlayıcısı
+// (package.json'daki publish bloğu) runtime'da auth'suz 404 alır ve sessizce
+// başarısız olur. Bunun yerine bağlandığımız backend'in (RunPod pod'u) sunduğu
+// /api/desktop/latest proxy'sine yönlendiriyoruz — token hiçbir zaman .exe'ye
+// gömülmez, sadece pod tarafında sunucu ortam değişkeninde durur. Backend'e
+// bağlanmadan önce (ilk açılış) feed henüz ayarlanmamış olabilir; bu durumda
+// checkForUpdates varsayılan sağlayıcıyı dener ve aynı şekilde sessizce
+// başarısız olur (öncekiyle aynı davranış, regresyon yok).
+let updateFeedConfigured = false;
+
+function configureUpdateFeed(backendUrl) {
+  if (updateFeedConfigured) return;
+  try {
+    autoUpdater.setFeedURL({ provider: "generic", url: `${backendUrl.replace(/\/$/, "")}/api/desktop/latest` });
+    updateFeedConfigured = true;
+    console.log("[auto-update] Feed URL backend proxy'sine ayarlandı.");
+  } catch (e) {
+    console.error("[auto-update] Feed URL ayarlanamadı:", e.message);
+  }
+}
+
 autoUpdater.on("update-downloaded", () => {
   console.log("[auto-update] Yeni sürüm indirildi, uygulama yeniden başlatılıp güncellenecek.");
   autoUpdater.quitAndInstall(true, true);
@@ -109,6 +130,8 @@ function sendLoadingError(message) {
 
 // ── Ana UI penceresi ────────────────────────────────────────────────────
 function createMainWindow(url) {
+  configureUpdateFeed(url);
+  checkForUpdatesQuietly();
   mainWindow = new BrowserWindow({
     width: 1400, height: 900, minWidth: 1024, minHeight: 600,
     backgroundColor: "#0d1117",
