@@ -412,6 +412,28 @@ async def browser_preview(
     console_logs: list[str] = []
     page_errors: list[str] = []
     blocked_requests: list[str] = []
+    network_log: list[dict] = []
+
+    def _on_response(response) -> None:
+        """Y2'nin önerisi: şu ana kadar sadece engellenen istekler (SSRF
+        guard) loglanıyordu — başarılı isteklerin durum kodu/süresi de
+        teşhis için değerli (ör. 404/500 veren gömülü bir kaynak, yavaş bir
+        istek). Timing bilgisi her zaman mevcut olmayabilir (ör. test
+        ortamında sahte response), o yüzden eksikse sessizce None bırakılır
+        — ağ logu asla sayfa yüklemesini bozmamalı."""
+        duration_ms = None
+        try:
+            timing = response.request.timing
+            start, end = timing.get("startTime"), timing.get("responseEnd")
+            if start is not None and end is not None and end >= start:
+                duration_ms = round(end - start, 1)
+        except Exception:  # noqa: BLE001
+            duration_ms = None
+        network_log.append({
+            "url": response.url,
+            "status": response.status,
+            "duration_ms": duration_ms,
+        })
 
     async def _guard_navigation(route):
         """Her ağ isteğini (ana navigasyon + yönlendirmeler + alt kaynaklar)
@@ -435,6 +457,7 @@ async def browser_preview(
                 await page.route("**/*", _guard_navigation)
                 page.on("console", lambda msg: console_logs.append(f"[{msg.type}] {msg.text}"))
                 page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                page.on("response", _on_response)
                 try:
                     await page.goto(url, timeout=timeout * 1000)
                 except Exception:
@@ -469,6 +492,7 @@ async def browser_preview(
         "console": console_logs,
         "errors": page_errors,
         "blocked_requests": blocked_requests,
+        "network_log": network_log,
     }
     ok = not page_errors and not blocked_requests
     return ToolResult(ok, json.dumps(report, ensure_ascii=False))
