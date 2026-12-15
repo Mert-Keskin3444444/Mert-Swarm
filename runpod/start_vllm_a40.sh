@@ -32,6 +32,7 @@ set -euo pipefail
 # vLLM'in kendi uyarı mesajı (topk_topp_sampler.py).
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 export VLLM_TORCH_COMPILE_LEVEL="${VLLM_TORCH_COMPILE_LEVEL:-0}"
+export VLLM_LOGGING_LEVEL="${VLLM_LOGGING_LEVEL:-WARNING}"
 
 # Soğuk başlangıç profiling (Mert'in talebi): bu script kendi alt-süreci
 # olarak çalıştığı için baslat.sh'ın PROFILE_LOG/stage() fonksiyonunu
@@ -204,6 +205,8 @@ exec "$PYTHON_BIN" -m vllm.entrypoints.openai.api_server \
   --enable-auto-tool-choice \
   --tool-call-parser "$TOOL_CALL_PARSER" \
   --enforce-eager \
+  --disable-log-stats \
+  --gpu-memory-utilization 0.90 \
   "${LOAD_FORMAT_ARGS[@]}" \
   --host            0.0.0.0 \
   --port            "$PORT" \

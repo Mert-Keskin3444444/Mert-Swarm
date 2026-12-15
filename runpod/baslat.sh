@@ -85,7 +85,7 @@ export TOKENIZERS_PARALLELISM=false
 # (boşta disk varsa) ya da tamamen etkisiz kalır, ama ASLA vLLM'i
 # yavaşlatmaz.
 MODEL_DIR_WARM="/workspace/llm/$(basename "$LLM_MODEL")"
-if [ -d "$MODEL_DIR_WARM" ]; then
+if [ "${ENABLE_PAGE_CACHE_WARMUP:-0}" = "1" ] && [ -d "$MODEL_DIR_WARM" ]; then
   echo "    Model ağırlıkları arka planda (düşük I/O öncelikli) page cache'e ısıtılıyor ($MODEL_DIR_WARM)..."
   (
     WARM_PRIO_CMD=()

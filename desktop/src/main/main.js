@@ -138,7 +138,7 @@ async function waitForHealth(url, label = "Sunucu kontrol ediliyor") {
     if (result.ok) return true;
     const detail = result.statusCode ? `HTTP ${result.statusCode}` : (result.detail || "bağlantı hatası");
     sendLoadingStatus(`${label}… (son deneme: ${detail})`);
-    await new Promise(r => setTimeout(r, 4000));
+    await new Promise(r => setTimeout(r, 1000));
   }
   return false;
 }
