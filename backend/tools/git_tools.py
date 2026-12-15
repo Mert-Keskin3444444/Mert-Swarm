@@ -137,10 +137,11 @@ async def github_pr_create(
     title: str,
     body: str,
     base: str = "main",
-    draft: bool = True,
+    draft: bool = False,
     head: str | None = None,
 ) -> ToolResult:
-    """`gh pr create` ile PR açar. Varsayılan olarak draft açılır."""
+    """`gh pr create` ile PR açar. Proje kuralı gereği (bkz. CLAUDE.md #4) varsayılan
+    olarak draft AÇILMAZ — doğrudan incelemeye/merge'e hazır açılır."""
     check = await _ensure_git_repo(worktree_path)
     if check:
         return check

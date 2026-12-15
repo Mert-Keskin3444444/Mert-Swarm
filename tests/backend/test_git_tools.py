@@ -137,6 +137,22 @@ async def test_github_pr_create_builds_draft_flag(repo, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_github_pr_create_default_is_not_draft(repo, monkeypatch):
+    """Proje kuralı (CLAUDE.md #4): draft PR açılmaz, varsayılan incelemeye hazır olmalı."""
+    captured = {}
+
+    async def fake_run(cmd, cwd, timeout=120):
+        captured["cmd"] = cmd
+        return ToolResult(True, "https://github.com/owner/repo/pull/2")
+
+    monkeypatch.setattr(git_tools, "_run", fake_run)
+
+    result = await github_pr_create(str(repo), "başlık", "gövde", base="main")
+    assert result.ok
+    assert "--draft" not in captured["cmd"]
+
+
+@pytest.mark.asyncio
 async def test_github_pr_review_rejects_invalid_event(repo):
     result = await github_pr_review(str(repo), 1, "delete-everything")
     assert not result.ok
