@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.tools import fs_tools
 from backend.tools.fs_tools import (
     create_project_dir,
     delete_file,
@@ -307,3 +308,117 @@ class TestRegisterTools:
         )
         assert not result.ok
         assert result.exit_code == 403
+
+
+class TestWorktreeRootNone:
+    """worktree_root=None senaryosu (worktree'si olmayan GM/Y1/Y2/KK/Araştırmacı rolleri).
+
+    Bug: bu roller salt-okunur fonksiyonları çağırdığında Path(None) TypeError
+    fırlatıyor, registry bunu yakalayıp yanıltıcı bir "Geçersiz argümanlar"
+    400 hatasına çeviriyordu. Kök neden düzeltmesi: salt-okunur fonksiyonlar
+    None geldiğinde ortak _DEFAULT_READONLY_ROOT'a düşer; mutasyon
+    fonksiyonları ise net bir ToolResult hatası döner (çökme yok, TypeError
+    sızıntısı yok).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _default_readonly_root(self, tmp_worktree, monkeypatch):
+        """_DEFAULT_READONLY_ROOT'u testin kendi worktree'sine yönlendirir."""
+        monkeypatch.setattr(fs_tools, "_DEFAULT_READONLY_ROOT", tmp_worktree)
+        return tmp_worktree
+
+    # --- salt-okunur fonksiyonlar: None -> ortak denetim köküne düşer ---
+
+    @pytest.mark.asyncio
+    async def test_list_files_none_falls_back_to_default_root(self):
+        result = await list_files(".", None)
+        assert result.ok
+        assert "src" in result.output
+
+    @pytest.mark.asyncio
+    async def test_glob_search_none_falls_back_to_default_root(self):
+        result = await glob_search("**/*.py", None)
+        assert result.ok
+        assert "src/main.py" in result.output
+
+    @pytest.mark.asyncio
+    async def test_grep_search_none_falls_back_to_default_root(self):
+        result = await grep_search("def foo", None)
+        assert result.ok
+        assert "src/main.py:1:def foo():" in result.output
+
+    @pytest.mark.asyncio
+    async def test_read_file_none_falls_back_to_default_root(self):
+        result = await read_file("README.md", None)
+        assert result.ok
+        assert result.output == "line1\nline2\nline3\n"
+
+    # --- mutasyon fonksiyonları: None -> net hata, çökme/yanlış mesaj yok ---
+
+    @pytest.mark.asyncio
+    async def test_create_project_dir_none_returns_clear_error(self):
+        result = await create_project_dir("x", None)
+        assert not result.ok
+        assert "worktree" in result.output.lower()
+        assert "Geçersiz argümanlar" not in result.output
+
+    @pytest.mark.asyncio
+    async def test_write_file_none_returns_clear_error(self):
+        result = await write_file("x.txt", "y", None)
+        assert not result.ok
+        assert "worktree" in result.output.lower()
+        assert "Geçersiz argümanlar" not in result.output
+
+    @pytest.mark.asyncio
+    async def test_edit_file_none_returns_clear_error(self):
+        result = await edit_file("x.txt", "a", "b", None)
+        assert not result.ok
+        assert "worktree" in result.output.lower()
+
+    @pytest.mark.asyncio
+    async def test_move_or_copy_none_returns_clear_error(self):
+        result = await move_or_copy("a.txt", "b.txt", None)
+        assert not result.ok
+        assert "worktree" in result.output.lower()
+
+    @pytest.mark.asyncio
+    async def test_delete_file_none_returns_clear_error(self):
+        result = await delete_file("x.txt", None)
+        assert not result.ok
+        assert "worktree" in result.output.lower()
+
+    @pytest.mark.asyncio
+    async def test_dispatch_tool_call_list_files_without_worktree_no_longer_misleading(self):
+        """Uçtan uca: registry üzerinden worktree_root=None ile çağrı artık 400
+        "Geçersiz argümanlar" değil, gerçek bir sonuç (ok=True) döner."""
+        from backend.agents.roles import AgentRole
+        from backend.tools import registry
+
+        registry.unregister_all()
+        fs_tools.register_tools()
+        try:
+            result = await registry.dispatch_tool_call(
+                AgentRole.KK, "list_files", {"path": "."}, worktree_root=None
+            )
+            assert result.ok
+            assert "src" in result.output
+        finally:
+            registry.unregister_all()
+
+    @pytest.mark.asyncio
+    async def test_dispatch_tool_call_write_file_without_worktree_clear_error(self):
+        """Mutasyon aracı worktree'siz çağrılırsa (normalde role kontrolü zaten
+        engeller) yine de çökme/TypeError sızıntısı yerine net bir hata döner."""
+        from backend.agents.roles import AgentRole
+        from backend.tools import registry
+
+        registry.unregister_all()
+        fs_tools.register_tools()
+        try:
+            result = await registry.dispatch_tool_call(
+                AgentRole.H1, "write_file", {"path": "x.txt", "content": "y"}, worktree_root=None
+            )
+            assert not result.ok
+            assert "Geçersiz argümanlar" not in result.output
+        finally:
+            registry.unregister_all()
