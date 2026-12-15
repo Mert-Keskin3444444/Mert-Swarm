@@ -25,6 +25,16 @@ with open(_CATALOG_PATH, encoding="utf-8") as _f:
 
 _FALLBACK_MODEL_ID = next(m["id"] for m in _CATALOG if m["role"] == "fallback")
 
+# KK bulgusu (PR #64 incelemesi): backend/api/app.py'nin /health vllm_stage +
+# /api/vllm/logs secret-redaksiyon regex'i ([A-Za-z0-9_-]{24,}) model
+# adlarını da (ör. "Qwen3-Coder-30B-A3B-Instruct-AWQ") yanlışlıkla
+# [redacted] yapıyordu — vLLM log'unda hangi modelin yüklendiğini görmek
+# teşhis için değerli, gerçek secret değil. app.py bu kümedeki bir token'ı
+# (ya da bu kümedeki bir değerin parçasını) asla redakte etmez.
+KNOWN_MODEL_IDENTIFIERS: frozenset[str] = frozenset(
+    {m["repo"] for m in _CATALOG} | {os.path.basename(m["repo"]) for m in _CATALOG}
+)
+
 # Aktif model: `LLM_MODEL` env'i hangi katalog girdisinin `repo`'suna
 # eşleşiyorsa o — backend açılışında app.py de aynı env'i okuyup
 # SwarmEngine'i o modelle kurduğu için bu, gerçek başlangıç durumuyla

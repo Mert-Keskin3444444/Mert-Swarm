@@ -4,16 +4,14 @@
  * Açılış  → Pod'u başlat → /health 200 olana kadar bekle → Ana UI aç
  * Kapanış → podStop gönder (çift güvenlik: backend'de 30dk idle timer da var)
  */
-const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog, net } = require("electron");
 const path   = require("path");
 const fs     = require("fs");
 const crypto = require("crypto");
-const https  = require("https");
-const http   = require("http");
 const { autoUpdater } = require("electron-updater");
 const { ensurePodRunning, stopPod } = require("./runpod_manager");
 const { resolveSafe } = require("./sync_guard");
-const { apiKeyFromUrl, backendUrl: _backendUrl, withApiKey } = require("./backend_url");
+const { apiKeyFromUrl, backendUrl: urlWithPath, withApiKey, healthUrl } = require("./backend_url");
 
 // ── Auto-Update: GitHub Releases'ten otomatik, sessiz güncelleme ───────
 // Kullanıcı hiçbir şey yapmaz: açılışta ve her UPDATE_CHECK_INTERVAL_MS'de
@@ -85,51 +83,76 @@ let podId       = cfg.podId || null;
 let isQuitting  = false;
 
 // ── Yardımcı: HTTP GET ──────────────────────────────────────────────────
-function httpGet(url, timeoutMs = 5000) {
-  return new Promise((resolve) => {
-    try {
-      const mod = url.startsWith("https") ? https : http;
-      const req = mod.get(url, { timeout: timeoutMs }, (res) => resolve(res.statusCode === 200));
-      req.on("error", () => resolve(false));
-      req.on("timeout", () => { req.destroy(); resolve(false); });
-    } catch { resolve(false); }
-  });
+// Mert'in canlı bulgusu: eski httpGet() Node'un http/https.get'ini kullanıyordu,
+// res.resume() hiç çağırmıyordu (soket sızıntısına açık) ve her hatayı
+// (zaman aşımı, bağlantı reddi, DNS hatası — hepsi) sessizce yutup sadece
+// `false` dönüyordu — loading ekranında kullanıcı NEDEN takıldığını hiç
+// göremiyordu. net.fetch (Electron'un Chromium ağ yığınını ve Windows
+// sistem proxy ayarlarını kullanır) + her denemenin gerçek sonucunu
+// (HTTP durum kodu veya hata metni) döndüren bir sonuç nesnesiyle değiştirildi.
+//
+// İkinci canlı bulgu: `${url}/health` düz string birleştirmesi, url bir
+// ?api_key=... sorgu dizisi taşıyorsa (withApiKey ile üretilen connectUrl
+// tam olarak böyle) ".../?api_key=xxx/health" gibi YANLIŞ bir path üretip
+// sürekli HTTP 404 döndürüyordu. backend_url.js'deki (zaten var olan,
+// query string'i koruyarak path'i doğru yere ekleyen) `backendUrl()`
+// yardımcısı kullanılarak düzeltildi — /health hiçbir x-api-key kontrolü
+// yapmadığından (bkz. backend/api/app.py) sorgu dizisi zaten gereksiz,
+// ama yine de doğru host+path'e gitmesi garanti ediliyor.
+async function checkHealth(url, timeoutMs = 5000) {
+  try {
+    const res = await net.fetch(healthUrl(url), { signal: AbortSignal.timeout(timeoutMs) });
+    let body = null;
+    try { body = await res.json(); } catch { /* JSON olmayan/boş gövde — statusCode yeterli */ }
+    return { ok: res.status === 200, statusCode: res.status, body };
+  } catch (e) {
+    return { ok: false, statusCode: null, detail: e.message || String(e) };
+  }
 }
 
-/** /health 200 dönene kadar bekle (max HEALTH_TIMEOUT_MS) */
-async function waitForHealth(url) {
+function httpGet(url, timeoutMs = 5000) {
+  return net.fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+    .then((res) => { res.body?.cancel?.().catch(() => {}); return res.status === 200; })
+    .catch(() => false);
+}
+
+/**
+ * Backend ayakta olana kadar bekle (max HEALTH_TIMEOUT_MS).
+ * Mert'in canlı bulgusu: backend /health'i HTTP 200 ile çok daha erken
+ * (baslat.sh ~30sn'de) cevaplıyor — vLLM modeli arka planda ayrı bir
+ * "vllm_ready" bayrağıyla hazırlanıyor (bkz. backend/api/app.py). Kullanıcıyı
+ * loading ekranında vLLM'in GPU'ya tam yüklenmesini (dakikalar sürebilir)
+ * beklemeye zorlamak yerine, /health HTTP 200 ("status":"ok") döner dönmez
+ * ana arayüzü aç — vLLM'in kendi hazır/hazırlanıyor rozeti zaten arayüz
+ * içinde var (bkz. frontend/src/components/ModelSelector.jsx, useModels.js).
+ */
+async function waitForHealth(url, label = "Sunucu kontrol ediliyor") {
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (await httpGet(`${url}/health`)) return true;
+    const result = await checkHealth(url);
+    if (result.ok) return true;
+    const detail = result.statusCode ? `HTTP ${result.statusCode}` : (result.detail || "bağlantı hatası");
+    sendLoadingStatus(`${label}… (son deneme: ${detail})`);
     await new Promise(r => setTimeout(r, 4000));
   }
   return false;
 }
 
 // ── Yardımcı: HTTP GET + JSON parse (yerel klasör köprüsü için) ─────────
-function httpGetJson(url, timeoutMs = 20000) {
-  return new Promise((resolve, reject) => {
-    try {
-      const mod = url.startsWith("https") ? https : http;
-      const apiKey = apiKeyFromUrl(url);
-      const headers = apiKey ? { "x-api-key": apiKey } : {};
-      const req = mod.get(url, { timeout: timeoutMs, headers }, (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`HTTP ${res.statusCode}: ${url}`));
-          return;
-        }
-        let data = "";
-        res.on("data", (chunk) => { data += chunk; });
-        res.on("end", () => {
-          try { resolve(JSON.parse(data)); }
-          catch (e) { reject(e); }
-        });
-      });
-      req.on("error", reject);
-      req.on("timeout", () => { req.destroy(); reject(new Error(`Zaman aşımı: ${url}`)); });
-    } catch (e) { reject(e); }
-  });
+async function httpGetJson(url, timeoutMs = 20000) {
+  const apiKey = apiKeyFromUrl(url);
+  const headers = apiKey ? { "x-api-key": apiKey } : {};
+  let res;
+  try {
+    res = await net.fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    throw new Error(e.message || `Bağlantı hatası: ${url}`);
+  }
+  if (res.status !== 200) {
+    res.body?.cancel?.().catch(() => {});
+    throw new Error(`HTTP ${res.status}: ${url}`);
+  }
+  return res.json();
 }
 
 // ── Yükleme penceresi ───────────────────────────────────────────────────
@@ -204,7 +227,7 @@ function createSetupWindow() {
 
 // ── Direkt URL bağlantısı (API key yok, pod zaten elle/harici yönetiliyor) ──
 async function connectDirectByUrl(url, setupWin) {
-  const healthy = await httpGet(`${url}/health`) || await httpGet(url);
+  const healthy = await httpGet(healthUrl(url)) || await httpGet(url);
   if (!healthy) {
     return { ok: false, error: "Sunucuya ulaşılamadı. Pod açık mı ve adres doğru mu kontrol et." };
   }
@@ -237,7 +260,7 @@ async function autoWakeAndConnect(onRetry = false) {
       if (runpodUrl) {
         try {
           sendLoadingStep("connect");
-          const healthy = await waitForHealth(runpodUrl);
+          const healthy = await waitForHealth(runpodUrl, "Sunucuya bağlanılıyor");
           if (healthy) {
             sendLoadingStep("connect", true);
             createMainWindow(withApiKey(runpodUrl, cfg.backendApiKey));
@@ -268,17 +291,25 @@ async function autoWakeAndConnect(onRetry = false) {
         (msg) => sendLoadingStatus(msg),
         cfg.backendApiKey
       );
+      // Mert'in canlı bulgusu: `cfg.runpodUrl || ...üret` burada yanlıştı —
+      // ensurePodRunning() GPU kapasitesi/EXITED pod gibi nedenlerle YENİ bir
+      // podId döndürebilir (eski pod artık yok), ama kayıtlı eski cfg.runpodUrl
+      // hâlâ ESKİ (artık ölü) podId'nin adresini taşıyordu ve öncelik ona
+      // veriliyordu — bu yüzden backend'e hiç ulaşılamıyor/404 alınıyordu.
+      // Bu akış (ensurePodRunning çağrıldı) zaten pod yönetimini App'e
+      // bırakmış demektir — dönen podId her zaman otoriter kabul edilir,
+      // eski cfg.runpodUrl burada asla kullanılmaz, üzerine hemen yazılır.
       cfg.podId = podId;
+      cfg.runpodUrl = `https://${podId}-${BACKEND_PORT}.proxy.runpod.net`;
       saveConfig(cfg);
       sendLoadingStep("pod", true);
 
-      // RunPod proxy URL'i oluştur (kayıtlı URL varsa kullan, yoksa üret)
-      const backendUrl = cfg.runpodUrl || `https://${podId}-${BACKEND_PORT}.proxy.runpod.net`;
+      const backendUrl = cfg.runpodUrl;
 
       // Adım 2: vLLM + backend hazır olana kadar bekle
       sendLoadingStep("vllm");
       sendLoadingStatus("vLLM + 12 ajan başlatılıyor (1-3 dakika)…");
-      const healthy = await waitForHealth(backendUrl);
+      const healthy = await waitForHealth(backendUrl, "Sunucu /health kontrol ediliyor");
       if (!healthy) throw new Error("Sunucu 5 dakika içinde yanıt vermedi. Pod loglarını kontrol edin.");
       sendLoadingStep("vllm", true);
 
@@ -422,7 +453,7 @@ ipcMain.handle("save-project-to-folder", async (_event, folderArg) => {
   const rootAbs = path.resolve(targetFolder);
   try {
     fs.mkdirSync(rootAbs, { recursive: true });
-    const listing = await httpGetJson(_backendUrl(cfg.runpodUrl, "/api/project/files"));
+    const listing = await httpGetJson(urlWithPath(cfg.runpodUrl, "/api/project/files"));
     const files = Array.isArray(listing?.files) ? listing.files : [];
     let saved = 0;
     let skipped = 0;
@@ -431,7 +462,7 @@ ipcMain.handle("save-project-to-folder", async (_event, folderArg) => {
       if (!dest) { skipped++; continue; }
       let fileRes;
       try {
-        fileRes = await httpGetJson(_backendUrl(cfg.runpodUrl, `/api/project/file?path=${encodeURIComponent(relPath)}`));
+        fileRes = await httpGetJson(urlWithPath(cfg.runpodUrl, `/api/project/file?path=${encodeURIComponent(relPath)}`));
       } catch {
         skipped++;
         continue;

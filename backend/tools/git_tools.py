@@ -46,10 +46,32 @@ async def git_clone(repo_url: str, dest: str, depth: int | None = 1) -> ToolResu
     return await _run(cmd, cwd=str(parent), timeout=600)
 
 
+def _require_own_worktree(path: str, worktree_root: str | None) -> ToolResult | None:
+    """`path`'in çağıranın KENDİ worktree_root'uyla tam eşleştiğini doğrular.
+
+    Containment (alt dizin) değil, tam eşleşme aranır: bir worktree, ajanın
+    tüm sandbox'ıdır — "kendi worktree'nin altında başka bir worktree"
+    kavramı yoktur. worktree_root, dispatch_tool_call tarafından sunucu
+    tarafında enjekte edilir; model bu değeri hiç görmez/seçemez, bu yüzden
+    halüsinasyon veya prompt injection ile başka bir ajanın worktree'sini
+    hedefleyemez.
+    """
+    if worktree_root is None or Path(path).resolve() != Path(worktree_root).resolve():
+        return ToolResult(False, "Sadece kendi worktree'ni oluşturabilir/kaldırabilirsin.", 403)
+    return None
+
+
 async def git_worktree_create(
-    repo_root: str, branch: str, path: str, base: str = "origin/main"
+    repo_root: str,
+    branch: str,
+    path: str,
+    base: str = "origin/main",
+    worktree_root: str | None = None,
 ) -> ToolResult:
     """Ana depoda yeni bir worktree + dal oluşturur (H1-H3'ün izole çalışma alanı)."""
+    denied = _require_own_worktree(path, worktree_root)
+    if denied:
+        return denied
     check = await _ensure_git_repo(repo_root)
     if check:
         return check
@@ -72,7 +94,12 @@ async def git_worktree_create(
     )
 
 
-async def git_worktree_remove(repo_root: str, path: str, force: bool = False) -> ToolResult:
+async def git_worktree_remove(
+    repo_root: str, path: str, force: bool = False, worktree_root: str | None = None
+) -> ToolResult:
+    denied = _require_own_worktree(path, worktree_root)
+    if denied:
+        return denied
     check = await _ensure_git_repo(repo_root)
     if check:
         return check
@@ -205,10 +232,13 @@ async def github_ci_status(
 # dispatch_tool_call, requires_worktree=True olan araçlara sunucu tarafında
 # "worktree_root" adlı bir kwarg enjekte eder (model bu parametreyi asla
 # göremez/seçemez). git_status/diff/commit/push ve github_pr_create agent'ın
-# KENDİ worktree'sinde çalıştığından bu şekilde kaydedilir; worktree henüz var
-# olmadan çalışan git_clone/git_worktree_create/remove ve repo genelini
-# etkileyen github_pr_list/review/merge/ci_status ise requires_worktree=False
-# ile, repo_root'u model parametresi olarak alır.
+# KENDİ worktree'sinde çalıştığından bu şekilde kaydedilir. git_worktree_create/
+# remove da requires_worktree=True'dur — "path" model parametresi olarak kalır,
+# ama handler enjekte edilen worktree_root ile `path`'in TAM eşleştiğini
+# doğrular (_require_own_worktree), yani bir ajan başka bir ajanın worktree'sini
+# oluşturamaz/silemez. git_clone (worktree kavramı henüz yok, ana repo klonlama)
+# ve repo genelini etkileyen github_pr_list/review/merge/ci_status ise
+# requires_worktree=False ile, repo_root'u model parametresi olarak alır.
 
 
 async def _git_status_tool(worktree_root: str) -> ToolResult:
@@ -298,7 +328,7 @@ def register_tools() -> None:
         },
         handler=git_worktree_create,
         allowed_roles=write_roles,
-        requires_worktree=False,
+        requires_worktree=True,
     ))
     register(ToolSpec(
         name="git_worktree_remove",
@@ -320,7 +350,7 @@ def register_tools() -> None:
         },
         handler=git_worktree_remove,
         allowed_roles=write_roles,
-        requires_worktree=False,
+        requires_worktree=True,
     ))
     register(ToolSpec(
         name="git_status",

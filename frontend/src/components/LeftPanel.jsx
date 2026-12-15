@@ -1,11 +1,19 @@
 import React, { useState } from "react";
-import { MessageSquarePlus, FolderGit2, Pin, Zap, Settings, Download, FolderOpen } from "lucide-react";
+import { MessageSquarePlus, FolderGit2, Pin, Zap, Settings, Download, FolderOpen, Lock } from "lucide-react";
 
+// Arayüz denetiminde bulundu: "Projeler"/"Sabitlenmiş"/"RunPod A40" tıklanınca
+// App.jsx'te hiçbir ekrana bağlı değildi — "new" ile aynı sohbet ekranını
+// gösteriyorlardı, sadece sol menüdeki vurgu değişiyordu. Arkasında hiçbir
+// handler/API olmadan tıklanabilir görünmeleri kullanıcıyı yanıltıyordu.
+// Henüz bir ekranları olmadığı için (backend tarafında da karşılığı yok)
+// ModelSelector'daki "A40'ta henüz desteklenmiyor" kilidiyle aynı dürüst
+// desen uygulanıyor: devre dışı + "Yakında" — sessizce hiçbir şey yapan bir
+// tık yerine.
 const NAV = [
   { icon: MessageSquarePlus, label: "Yeni Konu",    id: "new" },
-  { icon: FolderGit2,        label: "Projeler",     id: "projects" },
-  { icon: Pin,               label: "Sabitlenmiş",  id: "pinned" },
-  { icon: Zap,               label: "RunPod A40",   id: "runpod" },
+  { icon: FolderGit2,        label: "Projeler",     id: "projects", disabled: true },
+  { icon: Pin,               label: "Sabitlenmiş",  id: "pinned",   disabled: true },
+  { icon: Zap,               label: "RunPod A40",   id: "runpod",   disabled: true },
   { icon: Settings,          label: "Ayarlar",      id: "settings" },
 ];
 
@@ -53,15 +61,18 @@ export default function LeftPanel({ onNav, activeId }) {
         <span style={{ fontWeight:700, fontSize:15, letterSpacing:"-0.3px" }}>Mert Swarm</span>
       </div>
       <nav style={{ display:"flex", flexDirection:"column", gap:2, flex:1 }}>
-        {NAV.map(({ icon: Icon, label, id }) => (
-          <button key={id} onClick={() => onNav(id)} style={{
+        {NAV.map(({ icon: Icon, label, id, disabled }) => (
+          <button key={id} onClick={() => !disabled && onNav(id)} disabled={disabled}
+            title={disabled ? "Yakında" : undefined} style={{
             display:"flex", alignItems:"center", gap:8, padding:"8px 10px",
             borderRadius:"var(--radius-sm)", border:"none",
             background: activeId === id ? "var(--bg-hover)" : "transparent",
-            color: activeId === id ? "var(--text-main)" : "var(--text-muted)",
-            cursor:"pointer", fontSize:13, textAlign:"left", width:"100%",
+            color: disabled ? "var(--text-dim)" : (activeId === id ? "var(--text-main)" : "var(--text-muted)"),
+            cursor: disabled ? "default" : "pointer", fontSize:13, textAlign:"left", width:"100%",
+            opacity: disabled ? 0.55 : 1,
           }}>
             <Icon size={16} /><span style={{ flex:1 }}>{label}</span>
+            {disabled && <Lock size={12} />}
           </button>
         ))}
       </nav>

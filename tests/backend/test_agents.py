@@ -227,10 +227,66 @@ async def test_run_task_respects_max_tool_iterations():
         mock_conn.return_value = await _mock_db_patch()
 
         runner = AgentRunner(AgentRole.H1, mock_llm)
-        result = await runner.run_task("task-3", "sonsuz döngü dene")
+        with pytest.raises(engine_module.MaxToolIterationsError) as exc_info:
+            await runner.run_task("task-3", "sonsuz döngü dene")
 
-        assert str(engine_module.MAX_TOOL_ITERATIONS) in result
+        assert str(engine_module.MAX_TOOL_ITERATIONS) in str(exc_info.value)
         assert mock_llm.chat.await_count == engine_module.MAX_TOOL_ITERATIONS
+        assert runner.status == "idle"
+
+
+@pytest.mark.asyncio
+async def test_run_task_does_not_trim_history_mid_task():
+    """Mert'in "boşta kimse kalmasın" turunda bulunan risk: tek bir görev
+    birden çok tool_call içeren birkaç iterasyonla MAX_HISTORY_MESSAGES=24'ü
+    görev TAMAMLANMADAN aşarsa, _trim_history() görev ortasında çağrılmamalı
+    — yoksa modelin birkaç adım önceki bir tool sonucunu (ör. okuduğu bir
+    dosya) unutması riski oluşur. Kesme sadece YENİ bir görev başladığında
+    (önceki görevlerin geçmişini sınırlamak için) uygulanmalı."""
+    from backend.agents import engine as engine_module
+    from backend.tools.sandbox import ToolResult
+
+    def _tool_calls_batch(iteration: int, n: int) -> list[dict]:
+        return [
+            {
+                "id": f"call_{iteration}_{i}",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{}"},
+            }
+            for i in range(n)
+        ]
+
+    # 4 iterasyon x 5 tool_call = 1 (user) + 4*(1 assistant + 5 tool) = 25
+    # mesaj — MAX_HISTORY_MESSAGES (24)'ü aşıyor, ama MAX_TOOL_ITERATIONS
+    # (8)'e ulaşmadan 5. iterasyonda normal biter.
+    responses = [
+        {"choices": [{"message": {
+            "role": "assistant", "content": None, "tool_calls": _tool_calls_batch(i, 5),
+        }}]}
+        for i in range(4)
+    ]
+    responses.append({"choices": [{"message": {
+        "role": "assistant", "content": "Bitti.", "tool_calls": None,
+    }}]})
+    mock_llm = MagicMock()
+    mock_llm.chat = AsyncMock(side_effect=responses)
+
+    with patch("backend.db.database.aiosqlite.connect") as mock_conn, \
+         patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "ok")
+         )):
+        mock_conn.return_value = await _mock_db_patch()
+
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        result = await runner.run_task("task-4", "çok adımlı görev")
+
+    assert result == "Bitti."
+    tool_call_ids = {m["tool_call_id"] for m in runner.history if m.get("role") == "tool"}
+    # İlk iterasyonun tool sonucu (call_0_0) hâlâ history'de olmalı —
+    # görev ortasında kesilmemiş olmalı.
+    assert "call_0_0" in tool_call_ids
+    assert len(runner.history) > engine_module.MAX_HISTORY_MESSAGES + 1
 
 
 # ── SwarmEngine.dispatch() — delegasyon döngüsü + zaman aşımı koruması ──────
@@ -436,11 +492,48 @@ async def test_stream_task_respects_max_tool_iterations():
         from backend.agents import engine as engine_module
 
         runner = AgentRunner(AgentRole.H1, mock_llm)
-        chunks = [c async for c in runner.stream_task("sonsuz döngü dene")]
+        chunks = []
+        with pytest.raises(engine_module.MaxToolIterationsError) as exc_info:
+            async for c in runner.stream_task("sonsuz döngü dene"):
+                chunks.append(c)
 
-    full = "".join(chunks)
-    assert str(engine_module.MAX_TOOL_ITERATIONS) in full
+    assert str(engine_module.MAX_TOOL_ITERATIONS) in str(exc_info.value)
     assert runner.status == "idle"
+
+
+@pytest.mark.asyncio
+async def test_stream_task_does_not_trim_history_mid_task():
+    """`test_run_task_does_not_trim_history_mid_task` ile aynı regresyon,
+    stream_task tarafı için."""
+    from backend.agents import engine as engine_module
+    from backend.tools.sandbox import ToolResult
+
+    def _batch(iteration: int, n: int) -> list[dict]:
+        return [{
+            "type": "tool_calls",
+            "tool_calls": [{
+                "id": f"call_{iteration}_{i}", "type": "function",
+                "function": {"name": "read_file", "arguments": "{}"},
+            } for i in range(n)],
+        }]
+
+    batches = [_batch(i, 5) for i in range(4)]
+    batches.append([{"type": "content", "text": "Bitti."}])
+
+    mock_llm = MagicMock()
+    mock_llm.stream_chat = _fake_stream_chat(batches)
+
+    with patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "ok")
+         )):
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        chunks = [c async for c in runner.stream_task("çok adımlı görev")]
+
+    assert "Bitti." in "".join(chunks)
+    tool_call_ids = {m["tool_call_id"] for m in runner.history if m.get("role") == "tool"}
+    assert "call_0_0" in tool_call_ids
+    assert len(runner.history) > engine_module.MAX_HISTORY_MESSAGES + 1
 
 
 # ── SwarmEngine.stream_dispatch() — aynı döngü/timeout koruması paylaşılmalı ─
@@ -775,3 +868,26 @@ class TestModelSwitchSystemPrompt:
 
         assert runner.history[0]["content"] == original_prompt
         assert engine.active_tool_call_parser == "hermes"
+
+    @pytest.mark.asyncio
+    async def test_stream_task_sees_updated_system_prompt_after_model_switch(self):
+        """GM'in çapraz kontrol talebi: model-switch sonrası stream_task
+        (WebSocket yolu), run_task gibi AYNI self.history'yi okuduğu için
+        güncel tool_call_parser'ı da görmeli — ayrı bir kopya/gecikme yok."""
+        mock_llm = MagicMock()
+        seen_messages: list[list[dict]] = []
+
+        async def _stream(messages, tools=None):
+            seen_messages.append(messages)
+            yield {"type": "content", "text": "ok"}
+
+        mock_llm.stream_chat = _stream
+        runner = AgentRunner(AgentRole.H1, mock_llm)  # varsayılan: hermes
+        assert "<tool_call>" in runner.history[0]["content"]
+
+        runner.set_tool_call_parser("qwen3_coder")  # model-switch'in yaptığı şey
+        chunks = [c async for c in runner.stream_task("merhaba")]
+
+        assert chunks == ["ok"]
+        sent_system_prompt = seen_messages[0][0]["content"]
+        assert "<tool_call>" not in sent_system_prompt

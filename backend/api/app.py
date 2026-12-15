@@ -30,6 +30,7 @@ from backend.agents.roles import AgentRole
 from backend.api import auth
 from backend.api.auth import check_api_key as _check_api_key
 from backend.api.desktop_update import router as desktop_update_router
+from backend.api.models import KNOWN_MODEL_IDENTIFIERS
 from backend.api.models import router as models_router
 from backend.api.project_sync import router as project_sync_router
 from backend.auto_sleep import idle_watcher, touch
@@ -47,6 +48,23 @@ LLM_API_KEY  = os.getenv("LLM_API_KEY",  "dummy")
 VLLM_LOG_PATH = os.getenv("VLLM_LOG_PATH", "")
 
 _SECRET_PATTERN = re.compile(r"[A-Za-z0-9_\-]{24,}")
+
+
+def _redact_secrets(text: str) -> str:
+    """`_SECRET_PATTERN`'ın yakaladığı bir eşleşme, katalogdaki (bkz.
+    backend/config/models.json) bilinen bir model adının kendisi veya bir
+    parçasıysa (ör. "Qwen3-Coder-30B-A3B-Instruct-AWQ", ya da "/" veya "."
+    gibi regex'in ayırdığı bir karakterden sonraki alt dizisi) redakte
+    edilmez — model adı secret değil, teşhis için değerli bilgidir (KK
+    bulgusu, PR #64 incelemesi)."""
+
+    def _maybe_redact(match: re.Match) -> str:
+        token = match.group(0)
+        if any(token in identifier for identifier in KNOWN_MODEL_IDENTIFIERS):
+            return token
+        return "[redacted]"
+
+    return _SECRET_PATTERN.sub(_maybe_redact, text)
 
 
 _ERROR_MARKERS = ("error", "traceback", "exception")
@@ -76,10 +94,10 @@ def _read_vllm_stage() -> str | None:
         if last_meaningful is None:
             last_meaningful = stripped
         if any(marker in stripped.lower() for marker in _ERROR_MARKERS):
-            return _SECRET_PATTERN.sub("[redacted]", stripped)[:300]
+            return _redact_secrets(stripped)[:300]
     if last_meaningful is None:
         return None
-    return _SECRET_PATTERN.sub("[redacted]", last_meaningful)[:300]
+    return _redact_secrets(last_meaningful)[:300]
 
 # Erişim koruması: /api/* ve /ws için ZORUNLU, bkz. backend/api/auth.py
 # (MERT_SWARM_API_KEY + check_api_key — tüm router'lar bunu kullanır, kendi
@@ -98,10 +116,28 @@ engine: SwarmEngine | None = None
 # sunabilir, true olunca sohbete geçebilir.
 _vllm_ready = False
 
+# Soğuk başlangıç profiling (Mert'in talebi, 2026-12-15): baslat.sh ve
+# start_vllm_a40.sh kendi aşamalarını bu dosyaya yazıyor; vLLM'in GERÇEKTEN
+# hazır olduğu an (/health ilk kez 200 döndüğünde) tek doğrulanmış "bitiş"
+# çizgisidir — onu da aynı dosyaya tek seferlik yazarak üç ayrı sürecin
+# logunu tek bir soğuk-başlangıç zaman çizelgesinde birleştirir.
+_PROFILE_LOG = "/workspace/.swarm_cold_start_profile.log"
+
+
+def _profile_log(line: str) -> None:
+    try:
+        with open(_PROFILE_LOG, "a", encoding="utf-8") as f:
+            import datetime
+
+            f.write(f"[PROFILE backend] {datetime.datetime.now().isoformat()}  {line}\n")
+    except OSError:
+        pass
+
 
 async def _vllm_readiness_watcher() -> None:
     global _vllm_ready
     url = f"{LLM_BASE_URL.rstrip('/')}/health"
+    was_ready = False
     async with httpx.AsyncClient(timeout=2.0) as client:
         while True:
             try:
@@ -109,6 +145,9 @@ async def _vllm_readiness_watcher() -> None:
                 _vllm_ready = resp.status_code == 200
             except Exception:  # noqa: BLE001 — vLLM henüz ayakta değil, normal
                 _vllm_ready = False
+            if _vllm_ready and not was_ready:
+                _profile_log("vLLM GERÇEKTEN hazır (ilk kez /health 200) — soğuk başlangıç bitiş çizgisi")
+            was_ready = _vllm_ready
             # Henüz hazır değilken sık (2s), hazır olduktan sonra seyrek (10s) yokla.
             await asyncio.sleep(2.0 if not _vllm_ready else 10.0)
 
@@ -122,6 +161,7 @@ async def lifespan(app: FastAPI):
     swarm_tools.set_engine(engine)
     asyncio.create_task(idle_watcher())
     watcher_task = asyncio.create_task(_vllm_readiness_watcher())
+    _profile_log("backend (FastAPI) hazır — UI erişilebilir olmalı (vLLM hâlâ ayrı yükleniyor olabilir)")
     yield
     watcher_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
@@ -182,7 +222,7 @@ async def vllm_logs(x_api_key: str | None = Header(default=None)):
     neden başlamadığını/çöktüğünü hızlıca teşhis etmek için."""
     _check_api_key(x_api_key)
     lines = [
-        _SECRET_PATTERN.sub("[redacted]", line.rstrip("\n"))
+        _redact_secrets(line.rstrip("\n"))
         for line in _read_vllm_log_tail(50)
     ]
     return {"lines": lines}

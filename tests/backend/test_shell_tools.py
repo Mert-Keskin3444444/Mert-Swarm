@@ -108,6 +108,33 @@ async def test_stop_service_unknown_name(worktree):
     assert not result.ok
 
 
+def _write_ghost_meta(worktree: str, name: str) -> None:
+    import json
+    from pathlib import Path
+
+    svc_dir = Path(worktree) / ".swarm_runtime" / "services" / name
+    svc_dir.mkdir(parents=True)
+    (svc_dir / "meta.json").write_text(json.dumps({"pid": None, "port": None, "cmd": []}))
+
+
+@pytest.mark.asyncio
+async def test_service_status_survives_corrupted_pid(worktree):
+    """meta.json'da pid eksik/None ise (bozuk/eski şema) _pid_alive artık
+    TypeError fırlatıp çökmek yerine 'ölü' sayıp orphan kaydı temizliyor."""
+    _write_ghost_meta(worktree, "ghost-status")
+    status = await service_status("ghost-status", worktree)
+    assert not status.ok
+    assert "orphan" in status.output
+
+
+@pytest.mark.asyncio
+async def test_stop_service_survives_corrupted_pid(worktree):
+    _write_ghost_meta(worktree, "ghost-stop")
+    stop = await stop_service("ghost-stop", worktree)
+    assert stop.ok
+    assert "zaten durmuş" in stop.output
+
+
 @pytest.mark.asyncio
 async def test_read_service_logs_unknown_name(worktree):
     result = await read_service_logs("yok-boyle-bir-sey", worktree)

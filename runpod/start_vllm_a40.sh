@@ -32,6 +32,23 @@ set -euo pipefail
 # vLLM'in kendi uyarı mesajı (topk_topp_sampler.py).
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 
+# Soğuk başlangıç profiling (Mert'in talebi): bu script kendi alt-süreci
+# olarak çalıştığı için baslat.sh'ın PROFILE_LOG/stage() fonksiyonunu
+# miras almaz — kendi saati ve kendi log satır öneki ile aynı kalıcı
+# dosyaya (varsa) ekliyoruz, yoksa sadece stdout'a (zaten vllm.log'a
+# yönlendiriliyor).
+_VLLM_PROFILE_LOG="/workspace/.swarm_cold_start_profile.log"
+_VLLM_T0="$(date +%s.%N)"
+vllm_stage() {
+  local name="$1" now elapsed
+  now="$(date +%s.%N)"
+  elapsed="$(awk -v a="$_VLLM_T0" -v b="$now" 'BEGIN{printf "%.2f", (b-a)}' 2>/dev/null || echo "?")"
+  local line="[PROFILE vLLM] $(date -Is)  t(vllm)=+${elapsed}s  ${name}"
+  echo "$line"
+  [ -w "$(dirname "$_VLLM_PROFILE_LOG")" ] && echo "$line" >>"$_VLLM_PROFILE_LOG" 2>/dev/null
+}
+vllm_stage "start_vllm_a40.sh başladı"
+
 MODEL="${LLM_MODEL:-QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ}"
 MODEL_DIR="/workspace/llm/$(basename $MODEL)"
 PORT=8000
@@ -69,6 +86,7 @@ elif ! "$PYTHON_BIN" -c "import vllm" 2>/dev/null; then
 else
   echo "[vLLM] Kalıcı venv zaten mevcut ve vllm kurulu, kurulum atlanıyor."
 fi
+vllm_stage "venv/vllm kontrolü tamamlandı (NEEDS_INSTALL=$NEEDS_INSTALL)"
 
 if [ "$NEEDS_INSTALL" = "1" ]; then
   # Her iki üst daldan (python yok/çalıştırılamıyor VEYA vllm import
@@ -105,6 +123,7 @@ if [ "$NEEDS_INSTALL" = "1" ]; then
     echo "[vLLM] HATA: kurulumdan sonra bile vllm içe aktarılamıyor, başlatılmıyor." >&2
     exit 1
   fi
+  vllm_stage "vllm venv kurulumu tamamlandı (ilk açılış maliyeti, ~4GB)"
 fi
 
 # Model indir (yoksa). Zaten diskteyse (config.json var) hiçbir HF ağ
@@ -130,27 +149,49 @@ if [ ! -f "$MODEL_DIR/config.json" ]; then
     echo "[vLLM] HATA: model indirilemedi, $MODEL_DIR/config.json yok. vLLM başlatılmıyor." >&2
     exit 1
   fi
+  vllm_stage "model indirme tamamlandı"
 fi
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
+vllm_stage "model dizini hazır, GPU'ya ağırlık yükleme başlıyor (disk→GPU — page-cache warmup ile burada çakışma olasılığı en yüksek nokta)"
 
 # Ağırlık yükleme hızı: fastsafetensors kuruluysa (ve vLLM bu load-format'ı
 # destekliyorsa) paralel/mmap tabanlı yükleme kullan — model hassasiyeti/
 # ağırlıkları DEĞİŞMEZ, sadece diskten GPU'ya kopyalama şekli değişir.
 # Kurulu değilse ya da vLLM sürümü desteklemiyorsa sessizce varsayılana
 # (safetensors, tek iş parçacıklı) düş — asla başlatmayı engellemez.
-LOAD_FORMAT_ARGS=()
-if "$PYTHON_BIN" -c "import fastsafetensors" 2>/dev/null \
-   && "$PYTHON_BIN" -c "
+#
+# Bu kontrol `vllm.config`'i içe aktarıyor, ki bu da torch/CUDA dahil
+# vLLM'in AYNI ağır import zincirini ayrı bir Python sürecinde İKİNCİ
+# KEZ tetikliyordu (asıl sunucu süreci birazdan zaten aynısını yapacak)
+# — "neden her açılış yavaş" sorusunda ölçülen gerçek bir katkı (canlı
+# A40 podunda bu tek kontrol ~20sn+ sürdü). Venv ömrü boyunca sonuç
+# değişmediği için (aynı vllm+fastsafetensors sürümü) sonuç venv'in
+# içine tek seferlik önbelleklenip sonraki her açılışta ÖNBELLEKTEN
+# okunuyor; venv yeniden kurulduğunda (NEEDS_INSTALL=1 → rm -rf
+# "$VENV_DIR") önbellek de onunla birlikte siliniyor, bu yüzden stale
+# kalamaz.
+FASTST_CACHE="$VENV_DIR/.fastsafetensors_supported"
+if [ ! -f "$FASTST_CACHE" ]; then
+  if "$PYTHON_BIN" -c "import fastsafetensors" 2>/dev/null \
+     && "$PYTHON_BIN" -c "
 import sys
 from vllm.config import LoadFormat
 sys.exit(0 if 'fastsafetensors' in [f.value for f in LoadFormat] else 1)
 " 2>/dev/null; then
-  echo "[vLLM] fastsafetensors bulundu, hızlı ağırlık yükleme etkin."
+    echo "1" > "$FASTST_CACHE"
+  else
+    echo "0" > "$FASTST_CACHE"
+  fi
+fi
+LOAD_FORMAT_ARGS=()
+if [ "$(cat "$FASTST_CACHE" 2>/dev/null)" = "1" ]; then
+  echo "[vLLM] fastsafetensors bulundu, hızlı ağırlık yükleme etkin (önbellekten)."
   LOAD_FORMAT_ARGS=(--load-format fastsafetensors)
 else
-  echo "[vLLM] fastsafetensors yok/desteklenmiyor, varsayılan safetensors yükleme kullanılacak."
+  echo "[vLLM] fastsafetensors yok/desteklenmiyor, varsayılan safetensors yükleme kullanılacak (önbellekten)."
 fi
+vllm_stage "fastsafetensors kontrolü tamamlandı (load_format=${LOAD_FORMAT_ARGS[1]:-safetensors-varsayılan}) — sunucu başlıyor"
 
 echo "[vLLM] Sunucu başlatılıyor..."
 exec "$PYTHON_BIN" -m vllm.entrypoints.openai.api_server \
