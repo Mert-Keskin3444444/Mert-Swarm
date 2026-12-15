@@ -88,11 +88,20 @@ class AgentRunner:
         self._lock = asyncio.Lock()
 
     def _trim_history(self) -> None:
-        """Sistem promptunu koru, geri kalanı MAX_HISTORY_MESSAGES ile sınırla (vLLM context limiti aşılmasın)."""
+        """Sistem promptunu koru, geri kalanı MAX_HISTORY_MESSAGES ile sınırla (vLLM context limiti aşılmasın).
+
+        Düz bir suffix-slice bir tool-calling grubunun (assistant(tool_calls) +
+        N "tool" mesajı) ortasına denk gelebilir: grubu üreten assistant mesajı
+        atılır ama ardındaki "tool" mesajları kalır — bu da bir sonraki LLM
+        çağrısında tool_call_id'si karşılıksız kalan geçersiz bir history'ye yol
+        açar. Kesimden sonra başta kalan yetim "tool" mesajlarını da düşürürüz.
+        """
         system_msg = self.history[0]
         rest = self.history[1:]
         if len(rest) > MAX_HISTORY_MESSAGES:
             rest = rest[-MAX_HISTORY_MESSAGES:]
+            while rest and rest[0].get("role") == "tool":
+                rest = rest[1:]
         self.history = [system_msg, *rest]
 
     @property

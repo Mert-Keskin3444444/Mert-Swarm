@@ -95,6 +95,32 @@ async def test_agent_runner_mock_llm():
         assert runner.status == "idle"
 
 
+def test_trim_history_does_not_orphan_tool_messages(monkeypatch):
+    """Kesim noktası bir tool-calling grubunun ortasına denk gelip grubu üreten
+    assistant(tool_calls) mesajını atarsa, ardındaki yetim "tool" mesajları da
+    düşürülmeli (aksi halde bir sonraki LLM çağrısında tool_call_id'si
+    karşılıksız kalan geçersiz bir history oluşur)."""
+    import backend.agents.engine as engine_module
+
+    mock_llm = MagicMock()
+    runner = AgentRunner(AgentRole.H1, mock_llm)
+    runner.history = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "eski mesaj"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "sonuç 1"},
+        {"role": "tool", "tool_call_id": "c2", "content": "sonuç 2"},
+        {"role": "assistant", "content": "final"},
+    ]
+    # MAX_HISTORY_MESSAGES=2 -> suffix-slice son 2 mesajı alırdı:
+    # [tool(c2), assistant(final)] — assistant(tool_calls) atılmış, tool(c2) yetim kalırdı.
+    monkeypatch.setattr(engine_module, "MAX_HISTORY_MESSAGES", 2)
+    runner._trim_history()
+    roles = [m["role"] for m in runner.history]
+    assert roles == ["system", "assistant"]
+    assert runner.history[-1]["content"] == "final"
+
+
 async def _mock_db_patch():
     """test_agent_runner_mock_llm'deki ile aynı db-mock context manager'ı üretir."""
     mock_db = AsyncMock()
