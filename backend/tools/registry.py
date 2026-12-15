@@ -36,6 +36,7 @@ class ToolSpec:
     allowed_roles: frozenset[AgentRole]
     mutates_fs: bool = False
     requires_worktree: bool = True  # True ise handler'a worktree_root geçirilir
+    passes_role: bool = False  # True ise handler'a çağıran rolün değeri (str) geçirilir
 
     def __post_init__(self) -> None:
         fn = self.openai_schema.get("function", {})
@@ -70,6 +71,7 @@ _TOOL_MODULE_NAMES = (
     "security_tools",
     "memory_tools",
     "swarm_tools",
+    "local_exec_tools",
 )
 
 
@@ -121,6 +123,8 @@ async def dispatch_tool_call(
     call_args = dict(args)
     if spec.requires_worktree:
         call_args["worktree_root"] = worktree_root
+    if spec.passes_role:
+        call_args["role"] = role.value
     try:
         return await spec.handler(**call_args)
     except TypeError as e:
