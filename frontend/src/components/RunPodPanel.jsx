@@ -1,10 +1,52 @@
 import React, { useEffect, useState } from "react";
-import { Cpu, HardDrive, RefreshCw, Activity, DollarSign } from "lucide-react";
+import { Cpu, HardDrive, RefreshCw, Activity, DollarSign, Sparkles, CheckCircle2, AlertTriangle } from "lucide-react";
 import ModelSelector from "./ModelSelector";
+
+function getApiKey() {
+  try {
+    const p = new URLSearchParams(window.location.search).get("api_key");
+    if (p) return p;
+    return localStorage.getItem("mert_swarm_api_key") || "";
+  } catch { return ""; }
+}
 
 export default function RunPodPanel() {
   const [health, setHealth] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [lessons, setLessons] = useState([]);
+  const [auditRes, setAuditRes] = useState(null);
+  const [auditing, setAuditing] = useState(false);
+
+  async function fetchLessons() {
+    const key = getApiKey();
+    if (!key) return;
+    try {
+      const res = await fetch("/api/evolve/lessons", { headers: { "x-api-key": key } });
+      if (res.ok) {
+        const data = await res.json();
+        setLessons(data.lessons || []);
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function runAudit() {
+    const key = getApiKey();
+    setAuditing(true);
+    try {
+      const res = await fetch("/api/evolve/audit", {
+        method: "POST",
+        headers: key ? { "x-api-key": key } : {},
+      });
+      if (res.ok) {
+        setAuditRes(await res.json());
+        fetchLessons();
+      }
+    } catch {
+      setAuditRes({ ok: false, checks: [{ name: "Bağlantı", ok: false, output: "Sunucuya ulaşılamadı" }] });
+    } finally {
+      setAuditing(false);
+    }
+  }
 
   async function fetchHealth() {
     setLoading(true);
@@ -20,6 +62,7 @@ export default function RunPodPanel() {
 
   useEffect(() => {
     fetchHealth();
+    fetchLessons();
     const t = setInterval(fetchHealth, 8000);
     return () => clearInterval(t);
   }, []);
@@ -89,9 +132,69 @@ export default function RunPodPanel() {
       )}
 
       {/* Model Seçici */}
-      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16 }}>
+      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 16, marginBottom: 24 }}>
         <h2 style={{ fontSize: 14, fontWeight: 600, marginBottom: 12 }}>Aktif LLM Modeli</h2>
         <ModelSelector />
+      </div>
+
+      {/* Faz 5: Otonom Evrim & Öz-Denetim */}
+      <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Sparkles size={16} color="var(--accent)" />
+            <h2 style={{ fontSize: 15, fontWeight: 700 }}>Otonom Evrim & Kalıcı Hafıza (Faz 5)</h2>
+          </div>
+          <button
+            onClick={runAudit}
+            disabled={auditing}
+            style={{
+              display: "flex", alignItems: "center", gap: 6, padding: "8px 14px",
+              borderRadius: "var(--radius-sm)", border: "none", background: "var(--accent)",
+              color: "#fff", fontSize: 12, fontWeight: 600, cursor: auditing ? "default" : "pointer",
+              opacity: auditing ? 0.7 : 1,
+            }}
+          >
+            {auditing ? "Taranıyor..." : "Öz-Denetim Başlat"}
+          </button>
+        </div>
+
+        {auditRes && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+            {(auditRes.checks || []).map((c, idx) => (
+              <div key={idx} style={{
+                display: "flex", alignItems: "center", gap: 8, padding: "8px 12px",
+                borderRadius: "var(--radius-sm)", background: "var(--bg-deep)", border: "1px solid var(--border)", fontSize: 12,
+              }}>
+                {c.ok ? <CheckCircle2 size={15} color="var(--green)" /> : <AlertTriangle size={15} color="var(--red)" />}
+                <span style={{ fontWeight: 600 }}>{c.name}</span>
+                <span style={{ marginLeft: "auto", color: c.ok ? "var(--green)" : "var(--red)" }}>
+                  {c.ok ? "GEÇTİ" : `HATA (exit ${c.exit_code})`}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
+          Öğrenilmiş Kalıcı Dersler ({lessons.length}) — tüm 12 ajanın sistem prompt'una otomatik beslenir:
+        </div>
+        {lessons.length === 0 ? (
+          <div style={{ fontSize: 12, color: "var(--text-dim)", padding: "10px 12px", background: "var(--bg-deep)", borderRadius: "var(--radius-sm)" }}>
+            Henüz kayıtlı ders yok. Ajanlar bug çözdükçe veya öz-denetim çalıştıkça burada birikecek.
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {lessons.map((l) => (
+              <div key={l.id} style={{
+                fontSize: 12, padding: "8px 12px", background: "var(--bg-deep)",
+                borderRadius: "var(--radius-sm)", border: "1px solid var(--border)",
+              }}>
+                <span style={{ color: "var(--accent)", fontWeight: 600 }}>[{l.agent}]</span>{" "}
+                <span>{l.content}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

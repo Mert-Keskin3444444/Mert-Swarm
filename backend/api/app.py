@@ -457,6 +457,27 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
             local_exec_tools.cancel_all_pending()
 
 
+# ── Faz 5: Otonom Evrim & Kalıcı Hafıza API ───────────────────────────────
+
+@app.get("/api/evolve/lessons")
+async def evolve_lessons(limit: int = 30, x_api_key: str | None = Header(default=None)):
+    """Ajanların kalıcı hafızada (kind='lesson') biriktirdiği dersleri listeler."""
+    _check_api_key(x_api_key)
+    from backend.agents.self_evolve import list_lessons
+
+    return {"lessons": list_lessons(limit=min(max(limit, 1), 100))}
+
+
+@app.post("/api/evolve/audit")
+async def evolve_audit(x_api_key: str | None = Header(default=None)):
+    """Kod tabanında gerçek öz-denetim (syntax + kontrast testi) çalıştırır."""
+    _check_api_key(x_api_key)
+    touch()
+    from backend.agents.self_evolve import run_self_audit
+
+    return await run_self_audit()
+
+
 # ── React UI catch-all (SPA) ──────────────────────────────────────────────
 
 @app.get("/{full_path:path}")
