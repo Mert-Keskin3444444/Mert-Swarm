@@ -101,12 +101,18 @@ async def switch_model(
     env = os.environ.copy()
     env.update(env_overrides)
     VLLM_LOG.parent.mkdir(parents=True, exist_ok=True)
-    log_fh = open(VLLM_LOG, "ab")  # noqa: SIM115,ASYNC230 — alt sürecin stdout/stderr'i, yaşam döngüsüyle birlikte açık kalmalı
-    _current_process = await asyncio.create_subprocess_exec(
-        "bash",
-        str(WORKSPACE / "runpod" / "start_vllm_a40.sh"),
-        env=env,
-        stdout=log_fh,
-        stderr=log_fh,
-    )
+    log_fh = open(VLLM_LOG, "ab")  # noqa: SIM115,ASYNC230 — fd alt sürece devredilir, altta kapatılır
+    try:
+        _current_process = await asyncio.create_subprocess_exec(
+            "bash",
+            str(WORKSPACE / "runpod" / "start_vllm_a40.sh"),
+            env=env,
+            stdout=log_fh,
+            stderr=log_fh,
+        )
+    finally:
+        # Alt süreç kendi (dup'lanmış) fd kopyasını tutar — ebeveyndeki bu
+        # referans kapatılmazsa her switch_model çağrısında bir fd sızardı
+        # (bkz. shell_tools.start_service'teki aynı desen).
+        log_fh.close()
     VLLM_PID_FILE.write_text(str(_current_process.pid))
