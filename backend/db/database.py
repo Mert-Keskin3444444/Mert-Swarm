@@ -95,6 +95,7 @@ async def send_message(from_agent: str, to_agent: str, content: str):
 
 async def get_pending_messages(agent: str) -> list[dict]:
     async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
         async with db.execute(
             "SELECT * FROM messages WHERE to_agent=? AND read=0 ORDER BY created_at",
             (agent,),

@@ -80,3 +80,39 @@ async def test_switch_model_kills_old_writes_env_and_launches_new(tmp_path, monk
     assert vllm_manager.VLLM_PID_FILE.read_text() == "5150"
     call_env = mock_create.call_args.kwargs["env"]
     assert call_env["LLM_MODEL"] == "QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ"
+
+
+@pytest.mark.asyncio
+async def test_switch_model_clears_stale_overrides_when_new_model_has_none(tmp_path, monkeypatch):
+    """Önceki modelin VLLM_QUANTIZATION/VLLM_TOOL_CALL_PARSER/VLLM_MAX_* değerleri
+    .env'de kalıp quantization=None olan bir sonraki modele sızmamalı (bkz.
+    backend/config/models.json'daki quantization=null "future" modeller)."""
+    workspace = tmp_path / "mert-swarm"
+    (workspace / "runpod").mkdir(parents=True)
+    (workspace / "runpod" / "start_vllm_a40.sh").write_text("#!/bin/bash\n")
+    monkeypatch.setattr(vllm_manager, "WORKSPACE", workspace)
+    env_file = workspace / ".env"
+    env_file.write_text(
+        "LLM_MODEL=old-model\nVLLM_QUANTIZATION=awq_marlin\n"
+        "VLLM_TOOL_CALL_PARSER=qwen3_coder\nVLLM_MAX_MODEL_LEN=32768\nVLLM_MAX_SEQS=16\n"
+    )
+    monkeypatch.setattr(vllm_manager, "ENV_FILE", env_file)
+    monkeypatch.setattr(vllm_manager, "VLLM_LOG", workspace / ".swarm_runtime" / "vllm_switch.log")
+    monkeypatch.setattr(vllm_manager, "VLLM_PID_FILE", tmp_path / "swarm_vllm.pid")
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 123
+    mock_create = AsyncMock(return_value=mock_proc)
+
+    with patch.object(vllm_manager, "_kill_existing_vllm"), \
+         patch.object(vllm_manager.asyncio, "create_subprocess_exec", mock_create):
+        await vllm_manager.switch_model("Qwen/Qwen4-35B-A3B", None, None)
+
+    env_content = env_file.read_text()
+    assert "LLM_MODEL=Qwen/Qwen4-35B-A3B" in env_content
+    assert "VLLM_QUANTIZATION=awq_marlin" not in env_content
+    assert "VLLM_TOOL_CALL_PARSER=qwen3_coder" not in env_content
+    assert "VLLM_QUANTIZATION=\n" in env_content
+    assert "VLLM_TOOL_CALL_PARSER=\n" in env_content
+    assert "VLLM_MAX_MODEL_LEN=\n" in env_content
+    assert "VLLM_MAX_SEQS=\n" in env_content
