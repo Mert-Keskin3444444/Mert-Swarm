@@ -90,20 +90,67 @@ async def test_git_commit_rejects_empty_message(repo):
 @pytest.mark.asyncio
 async def test_git_worktree_create_and_remove(repo, tmp_path):
     wt_path = tmp_path / "wt-h1"
-    created = await git_worktree_create(str(repo), "h1-branch", str(wt_path), base="main")
+    created = await git_worktree_create(
+        str(repo), "h1-branch", str(wt_path), base="main", worktree_root=str(wt_path)
+    )
     assert created.ok, created.output
     assert (wt_path / "README.md").exists()
 
-    removed = await git_worktree_remove(str(repo), str(wt_path), force=True)
+    removed = await git_worktree_remove(
+        str(repo), str(wt_path), force=True, worktree_root=str(wt_path)
+    )
     assert removed.ok
 
 
 @pytest.mark.asyncio
 async def test_git_worktree_create_rejects_path_inside_repo(repo):
     inside = repo / "nested-wt"
-    result = await git_worktree_create(str(repo), "bad-branch", str(inside), base="main")
+    result = await git_worktree_create(
+        str(repo), "bad-branch", str(inside), base="main", worktree_root=str(inside)
+    )
     assert not result.ok
     assert "içinde oluşturulamaz" in result.output
+
+
+@pytest.mark.asyncio
+async def test_git_worktree_create_rejects_foreign_worktree_root(repo, tmp_path):
+    """Bir ajan, enjekte edilen worktree_root dışında bir path hedefleyemez
+    (ör. başka bir ajanın worktree'sini oluşturmaya çalışmak)."""
+    own_wt = tmp_path / "wt-h1"
+    other_wt = tmp_path / "wt-h2"
+    result = await git_worktree_create(
+        str(repo), "h1-branch", str(other_wt), base="main", worktree_root=str(own_wt)
+    )
+    assert not result.ok
+    assert result.exit_code == 403
+    assert not other_wt.exists()
+
+
+@pytest.mark.asyncio
+async def test_git_worktree_create_rejects_missing_worktree_root(repo, tmp_path):
+    wt_path = tmp_path / "wt-h1"
+    result = await git_worktree_create(str(repo), "h1-branch", str(wt_path), base="main")
+    assert not result.ok
+    assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_git_worktree_remove_rejects_foreign_worktree_root(repo, tmp_path):
+    """Bir ajan, enjekte edilen worktree_root dışında bir path'i silmeye çalışamaz
+    (ör. başka bir ajanın worktree'sini silmek)."""
+    own_wt = tmp_path / "wt-h1"
+    other_wt = tmp_path / "wt-h2"
+    created = await git_worktree_create(
+        str(repo), "h2-branch", str(other_wt), base="main", worktree_root=str(other_wt)
+    )
+    assert created.ok, created.output
+
+    result = await git_worktree_remove(
+        str(repo), str(other_wt), force=True, worktree_root=str(own_wt)
+    )
+    assert not result.ok
+    assert result.exit_code == 403
+    assert other_wt.exists()  # silinmedi
 
 
 @pytest.mark.asyncio
