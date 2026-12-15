@@ -53,18 +53,37 @@ echo "[vLLM] Max parallel sequences: $MAX_SEQS"
 echo "[vLLM] Quantization: $QUANTIZATION, max-model-len: $MAX_MODEL_LEN, tool-call-parser: $TOOL_CALL_PARSER"
 echo "[vLLM] venv: $VENV_DIR"
 
+NEEDS_INSTALL=0
 if [ ! -x "$PYTHON_BIN" ]; then
   echo "[vLLM] Kalıcı venv bulunamadı, oluşturuluyor → $VENV_DIR"
+  NEEDS_INSTALL=1
+elif ! "$PYTHON_BIN" -c "import vllm" 2>/dev/null; then
+  # Venv/python ikili dosyası var ama vllm paketi içe aktarılamıyor —
+  # önceki bir kurulumun yarıda kesilmiş/bozuk kalıntısı (ör. pip
+  # ikili dosyası bile eksik). Sadece "python çalıştırılabilir mi"
+  # kontrolü bunu yakalamıyordu ve her pod açılışında sessizce
+  # "ModuleNotFoundError: No module named 'vllm'" ile çöküyordu.
+  echo "[vLLM] Kalıcı venv bozuk/eksik (vllm içe aktarılamıyor), yeniden kuruluyor → $VENV_DIR"
+  rm -rf "$VENV_DIR"
+  NEEDS_INSTALL=1
+else
+  echo "[vLLM] Kalıcı venv zaten mevcut ve vllm kurulu, kurulum atlanıyor."
+fi
+
+if [ "$NEEDS_INSTALL" = "1" ]; then
   if command -v uv >/dev/null 2>&1; then
     uv venv "$VENV_DIR" --python 3.11
   else
     python3 -m venv "$VENV_DIR"
   fi
+  "$PYTHON_BIN" -m ensurepip --upgrade >/dev/null 2>&1 || true
   "$PIP_BIN" install -q -U pip
   echo "[vLLM] vllm + huggingface_hub + fastsafetensors kuruluyor (ilk açılış, ~4GB)..."
   "$PIP_BIN" install -q vllm huggingface_hub fastsafetensors
-else
-  echo "[vLLM] Kalıcı venv zaten mevcut, kurulum atlanıyor."
+  if ! "$PYTHON_BIN" -c "import vllm" 2>/dev/null; then
+    echo "[vLLM] HATA: kurulumdan sonra bile vllm içe aktarılamıyor, başlatılmıyor." >&2
+    exit 1
+  fi
 fi
 
 # Model indir (yoksa). Zaten diskteyse (config.json var) hiçbir HF ağ
