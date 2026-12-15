@@ -91,6 +91,63 @@ def test_websocket_accepts_correct_key(monkeypatch):
         assert msg["type"] == "status_update"
 
 
+# ── dispatch() zaman aşımı/delegasyon döngüsü → temiz HTTP/WS hatası ───────
+
+def test_api_chat_returns_504_on_dispatch_timeout(monkeypatch):
+    """Y1'in canlı A40 testinde bulduğu hata: dispatch() TimeoutError fırlatınca
+    /api/chat önceden çıplak 500 dönüyordu — artık temiz 504 dönmeli."""
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        mock_engine = MagicMock()
+        mock_engine.dispatch = AsyncMock(side_effect=TimeoutError())
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+        resp = client.post(
+            "/api/chat",
+            json={"role": "koordinator", "message": "merhaba"},
+            headers={"x-api-key": "gizli-anahtar"},
+        )
+    assert resp.status_code == 504
+
+
+def test_api_chat_returns_409_on_delegation_cycle(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    with TestClient(app_module.app, raise_server_exceptions=False) as client:
+        mock_engine = MagicMock()
+        mock_engine.dispatch = AsyncMock(side_effect=app_module.DelegationCycleError("h1"))
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+        resp = client.post(
+            "/api/chat",
+            json={"role": "koordinator", "message": "merhaba"},
+            headers={"x-api-key": "gizli-anahtar"},
+        )
+    assert resp.status_code == 409
+
+
+def test_websocket_sends_error_event_on_dispatch_timeout(monkeypatch):
+    monkeypatch.setattr(app_module, "MERT_SWARM_API_KEY", "gizli-anahtar")
+    client = TestClient(app_module.app)
+    with client.websocket_connect("/ws?api_key=gizli-anahtar") as ws:
+        mock_engine = MagicMock()
+        mock_engine.get_status_snapshot.return_value = {}
+
+        async def _raising_stream_dispatch(role, message):
+            raise TimeoutError()
+            yield  # pragma: no cover - jeneratörü işaretlemek için
+
+        mock_engine.stream_dispatch = _raising_stream_dispatch
+        mock_engine.close = AsyncMock()
+        monkeypatch.setattr(app_module, "engine", mock_engine)
+
+        ws.receive_json()  # ilk status_update
+        ws.send_json({"type": "chat", "role": "koordinator", "message": "merhaba"})
+        ws.receive_json()  # stream_start
+        error_event = ws.receive_json()
+    assert error_event["type"] == "error"
+    assert "zaman aşımına" in error_event["message"]
+
+
 def test_desktop_update_route_is_intentionally_unauthenticated(monkeypatch):
     """Bilinçli açık uç: /api/desktop/latest, _check_api_key'den geçmez —
     kendi GITHUB_RELEASE_TOKEN kontrolünü kendi yapar (403/503 farklı sebepten)."""
