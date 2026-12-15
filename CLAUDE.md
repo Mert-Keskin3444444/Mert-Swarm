@@ -23,3 +23,7 @@ Kullanıcının fiziksel bilgisayarında hiçbir kurulum/build/test yapılmaz. T
 - `.github/workflows/` — CI (ruff+pytest) ve installer build (electron-builder → `.exe` artifact)
 
 Detaylı kullanım kılavuzu için bkz. `SETUP.md`.
+
+## 4. PR Kuralı — Asla Draft Açma
+
+Bu depoda hiçbir ajan `draft` PR açmaz. Her PR doğrudan `draft=false` (incelemeye ve merge'e hazır) açılır. CI yeşil + ilgili onaylar (Yönetici 2 mimari onayı + Kalite Kontrol kanıtlı onayı) tamamlanan PR'lar sırayla (bağımlılık/merge sırasına uygun) hemen `main`'e merge edilir.
