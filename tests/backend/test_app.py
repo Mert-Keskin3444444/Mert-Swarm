@@ -93,6 +93,42 @@ def test_health_vllm_stage_redacts_secret_looking_tokens(tmp_path, monkeypatch):
     assert "[redacted]" in stage
 
 
+def test_health_vllm_stage_does_not_redact_known_model_names(tmp_path, monkeypatch):
+    """KK bulgusu (PR #64 incelemesi): secret-redaksiyon regex'i
+    "Qwen3-Coder-30B-A3B-Instruct-AWQ" gibi model adlarını da yanlışlıkla
+    [redacted] yapıyordu — hangi modelin yüklendiğini görmek teşhis için
+    değerli, secret değil."""
+    log_file = tmp_path / "vllm.log"
+    log_file.write_text(
+        "INFO [vLLM] Model: QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ\n"
+    )
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", str(log_file))
+    with TestClient(app_module.app) as client:
+        resp = client.get("/health")
+    stage = resp.json()["vllm_stage"]
+    assert "[redacted]" not in stage
+    assert "Qwen3-Coder-30B-A3B-Instruct-AWQ" in stage
+
+
+def test_health_vllm_stage_still_redacts_real_secret_next_to_model_name(tmp_path, monkeypatch):
+    """Model adı için tanınan istisna, gerçek bir secret'ı korumamalı —
+    sadece katalogdaki bilinen model kimlikleriyle eşleşen token'lar serbest."""
+    log_file = tmp_path / "vllm.log"
+    secret = "c" * 32
+    log_file.write_text(
+        f"INFO [vLLM] Model: QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ api_key={secret}\n"
+    )
+    monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
+    monkeypatch.setattr(app_module, "VLLM_LOG_PATH", str(log_file))
+    with TestClient(app_module.app) as client:
+        resp = client.get("/health")
+    stage = resp.json()["vllm_stage"]
+    assert "Qwen3-Coder-30B-A3B-Instruct-AWQ" in stage
+    assert secret not in stage
+    assert "[redacted]" in stage
+
+
 def test_health_vllm_stage_is_none_when_log_file_missing(monkeypatch):
     monkeypatch.setattr(app_module, "_vllm_readiness_watcher", _noop_vllm_watcher)
     monkeypatch.setattr(app_module, "VLLM_LOG_PATH", "/nonexistent/path/vllm.log")
