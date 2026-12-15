@@ -59,6 +59,7 @@
     }
     .retry-row input:focus { outline: none; border-color: #388bfd; }
     .retry-row .hint { font-size: 11px; color: #8b949e; }
+    .retry-row .auto-hint { font-size: 10px; color: #6e7681; }
   </style>
 </head>
 <body>
@@ -75,12 +76,46 @@
     <div class="hint">Farklı bir RunPod API Key ile tekrar dene (opsiyonel):</div>
     <input type="password" id="retryKeyInput" placeholder="Boş bırakılırsa mevcut key kullanılır" autocomplete="off" />
     <button id="retryBtn" style="display:inline-block;" onclick="doRetry()">Yeniden Dene</button>
+    <div class="auto-hint" id="autoRetryHint"></div>
   </div>
 
   <script>
     const steps = { pod: "s1", vllm: "s2", connect: "s3" };
+    const AUTO_RETRY_SECONDS = 20;
+    let autoRetryTimer = null;
+    let autoRetryCountdown = null;
+
+    function clearAutoRetry() {
+      if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
+      if (autoRetryCountdown) { clearInterval(autoRetryCountdown); autoRetryCountdown = null; }
+      document.getElementById("autoRetryHint").textContent = "";
+    }
+
+    // Hata ekranında kullanıcı hiçbir şey yapmasa bile belirli aralıklarla
+    // kendiliğinden tekrar dener (ör. GPU kapasitesi boşalana kadar) —
+    // kullanıcı isterse "Yeniden Dene"ye istediği kadar art arda da basabilir,
+    // buton hiçbir zaman disable/kilitli olmaz.
+    function scheduleAutoRetry() {
+      clearAutoRetry();
+      let remaining = AUTO_RETRY_SECONDS;
+      const hint = document.getElementById("autoRetryHint");
+      hint.textContent = `Otomatik yeniden deneme: ${remaining}sn`;
+      autoRetryCountdown = setInterval(() => {
+        remaining -= 1;
+        hint.textContent = remaining > 0
+          ? `Otomatik yeniden deneme: ${remaining}sn`
+          : "Otomatik yeniden deneniyor…";
+      }, 1000);
+      autoRetryTimer = setTimeout(() => { doRetry(); }, AUTO_RETRY_SECONDS * 1000);
+    }
 
     window.addEventListener("swarm-step", (e) => {
+      // İlerleme devam ediyor demek ki deneme başarılı oldu — otomatik
+      // tekrar deneme döngüsünü durdur ve hata ekranını gizle.
+      clearAutoRetry();
+      document.getElementById("errBox").style.display = "none";
+      document.getElementById("retryRow").style.display = "none";
+
       const { step, done } = e.detail;
       const el = document.getElementById(steps[step]);
       if (!el) return;
@@ -100,16 +135,18 @@
       document.getElementById("errBox").textContent = e.detail.message;
       document.getElementById("retryRow").style.display = "flex";
       document.getElementById("status").textContent = "Hata oluştu.";
+      scheduleAutoRetry();
     });
 
     function doRetry() {
       const input = document.getElementById("retryKeyInput");
       const newKey = input.value.trim();
-      document.getElementById("retryBtn").disabled = true;
-      document.getElementById("status").textContent = "Tekrar deneniyor…";
-      document.getElementById("errBox").style.display = "none";
-      document.getElementById("retryRow").style.display = "none";
+      // Buton kilitlenmez/disable olmaz — kullanıcı istediği kadar art arda
+      // basabilir. Ana süreçte zaten aynı anda tek deneme çalışır (paralel
+      // pod oluşturma engellenir), bu yüzden spam-click güvenlidir.
       window.swarm.retry(newKey ? { runpodApiKey: newKey } : undefined);
+      // Her manuel/otomatik denemeden sonra geri sayımı sıfırdan başlat.
+      scheduleAutoRetry();
     }
   </script>
 </body>

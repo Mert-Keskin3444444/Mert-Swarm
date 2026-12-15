@@ -213,74 +213,87 @@ async function connectDirectByUrl(url, setupWin) {
 }
 
 // ── Auto-Wake ana akışı ─────────────────────────────────────────────────
+// Aynı anda sadece tek bir Auto-Wake denemesi çalışabilir — kullanıcı hata
+// ekranında "Yeniden Dene"ye art arda ne kadar basarsa bassın (buton hiç
+// kilitlenmez/disable olmaz), ikinci bir deneme zaten devam eden deneme
+// bitene kadar yok sayılır. Bu, RunPod Maliyet Anayasası'nın "tek pod/tek
+// GPU" kuralını korur — spam-click asla paralel createPod çağrısı başlatmaz.
+let autoWakeInFlight = false;
+
 async function autoWakeAndConnect(onRetry = false) {
+  if (autoWakeInFlight) return;
+  autoWakeInFlight = true;
   if (!onRetry) createLoadingWindow();
 
-  const { runpodApiKey, volumeId, runpodUrl } = cfg;
-
-  // API key yoksa ama kayıtlı URL varsa → direkt o URL'e bağlanmayı dene (loading ekranı üzerinden)
-  if (!runpodApiKey) {
-    if (runpodUrl) {
-      try {
-        sendLoadingStep("connect");
-        const healthy = await waitForHealth(runpodUrl);
-        if (healthy) {
-          sendLoadingStep("connect", true);
-          createMainWindow(withApiKey(runpodUrl, cfg.backendApiKey));
-          return;
-        }
-      } catch { /* aşağıda kurulum ekranına düşülecek */ }
-    }
-    if (loadWin && !loadWin.isDestroyed()) loadWin.close();
-    createSetupWindow();
-    return;
-  }
-
-  // Backend API Key hiç girilmediyse (sıfır-ayar), uygulama kendisi üretir
-  // ve kalıcı olarak config.json'a yazar — kullanıcı tek karakter key
-  // girmeden pod ile masaüstü istemci her zaman aynı anahtarı kullanır.
-  if (!cfg.backendApiKey) {
-    cfg.backendApiKey = crypto.randomBytes(32).toString("hex");
-    saveConfig(cfg);
-  }
-
   try {
-    // Adım 1: Pod başlat
-    sendLoadingStep("pod");
-    podId = await ensurePodRunning(
-      runpodApiKey,
-      volumeId,
-      START_CMD,
-      (msg) => sendLoadingStatus(msg),
-      cfg.backendApiKey
-    );
-    cfg.podId = podId;
-    saveConfig(cfg);
-    sendLoadingStep("pod", true);
+    const { runpodApiKey, volumeId, runpodUrl } = cfg;
 
-    // RunPod proxy URL'i oluştur (kayıtlı URL varsa kullan, yoksa üret)
-    const backendUrl = cfg.runpodUrl || `https://${podId}-${BACKEND_PORT}.proxy.runpod.net`;
+    // API key yoksa ama kayıtlı URL varsa → direkt o URL'e bağlanmayı dene (loading ekranı üzerinden)
+    if (!runpodApiKey) {
+      if (runpodUrl) {
+        try {
+          sendLoadingStep("connect");
+          const healthy = await waitForHealth(runpodUrl);
+          if (healthy) {
+            sendLoadingStep("connect", true);
+            createMainWindow(withApiKey(runpodUrl, cfg.backendApiKey));
+            return;
+          }
+        } catch { /* aşağıda kurulum ekranına düşülecek */ }
+      }
+      if (loadWin && !loadWin.isDestroyed()) loadWin.close();
+      createSetupWindow();
+      return;
+    }
 
-    // Adım 2: vLLM + backend hazır olana kadar bekle
-    sendLoadingStep("vllm");
-    sendLoadingStatus("vLLM + 12 ajan başlatılıyor (1-3 dakika)…");
-    const healthy = await waitForHealth(backendUrl);
-    if (!healthy) throw new Error("Sunucu 5 dakika içinde yanıt vermedi. Pod loglarını kontrol edin.");
-    sendLoadingStep("vllm", true);
+    // Backend API Key hiç girilmediyse (sıfır-ayar), uygulama kendisi üretir
+    // ve kalıcı olarak config.json'a yazar — kullanıcı tek karakter key
+    // girmeden pod ile masaüstü istemci her zaman aynı anahtarı kullanır.
+    if (!cfg.backendApiKey) {
+      cfg.backendApiKey = crypto.randomBytes(32).toString("hex");
+      saveConfig(cfg);
+    }
 
-    // Adım 3: Bağlan
-    sendLoadingStep("connect");
-    sendLoadingStatus("Bağlanıyor…");
-    const connectUrl = withApiKey(backendUrl, cfg.backendApiKey);
-    cfg.runpodUrl = connectUrl;
-    saveConfig(cfg);
+    try {
+      // Adım 1: Pod başlat
+      sendLoadingStep("pod");
+      podId = await ensurePodRunning(
+        runpodApiKey,
+        volumeId,
+        START_CMD,
+        (msg) => sendLoadingStatus(msg),
+        cfg.backendApiKey
+      );
+      cfg.podId = podId;
+      saveConfig(cfg);
+      sendLoadingStep("pod", true);
 
-    await new Promise(r => setTimeout(r, 800));
-    sendLoadingStep("connect", true);
-    createMainWindow(connectUrl);
+      // RunPod proxy URL'i oluştur (kayıtlı URL varsa kullan, yoksa üret)
+      const backendUrl = cfg.runpodUrl || `https://${podId}-${BACKEND_PORT}.proxy.runpod.net`;
 
-  } catch (err) {
-    sendLoadingError(err.message || String(err));
+      // Adım 2: vLLM + backend hazır olana kadar bekle
+      sendLoadingStep("vllm");
+      sendLoadingStatus("vLLM + 12 ajan başlatılıyor (1-3 dakika)…");
+      const healthy = await waitForHealth(backendUrl);
+      if (!healthy) throw new Error("Sunucu 5 dakika içinde yanıt vermedi. Pod loglarını kontrol edin.");
+      sendLoadingStep("vllm", true);
+
+      // Adım 3: Bağlan
+      sendLoadingStep("connect");
+      sendLoadingStatus("Bağlanıyor…");
+      const connectUrl = withApiKey(backendUrl, cfg.backendApiKey);
+      cfg.runpodUrl = connectUrl;
+      saveConfig(cfg);
+
+      await new Promise(r => setTimeout(r, 800));
+      sendLoadingStep("connect", true);
+      createMainWindow(connectUrl);
+
+    } catch (err) {
+      sendLoadingError(err.message || String(err));
+    }
+  } finally {
+    autoWakeInFlight = false;
   }
 }
 
