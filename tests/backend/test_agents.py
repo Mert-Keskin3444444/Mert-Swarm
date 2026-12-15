@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.agents.engine import AgentRunner, SwarmEngine, worktree_root_for
+from backend.agents.engine import AgentRunner, LLMClient, SwarmEngine, worktree_root_for
 from backend.agents.roles import AGENTS, AgentRole
 
 
@@ -299,3 +299,145 @@ async def test_dispatch_times_out_instead_of_hanging_forever(monkeypatch):
         # Zaman aşımından sonra da zincir temizlenmiş olmalı.
         assert engine_module._delegation_chain.get() == ()
         await engine.close()
+
+
+# ── LLMClient.stream_chat() — OpenAI/vLLM streaming tool_calls ayrıştırma ───
+
+class _FakeStreamResponse:
+    def __init__(self, lines: list[str]):
+        self._lines = lines
+
+    def raise_for_status(self) -> None:
+        pass
+
+    async def aiter_lines(self):
+        for line in self._lines:
+            yield line
+
+
+class _FakeStreamCtx:
+    def __init__(self, lines: list[str]):
+        self._resp = _FakeStreamResponse(lines)
+
+    async def __aenter__(self):
+        return self._resp
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_yields_content_deltas():
+    client = LLMClient("http://localhost:9999", model="m")
+    lines = [
+        'data: {"choices":[{"delta":{"content":"Mer"},"finish_reason":null}]}',
+        'data: {"choices":[{"delta":{"content":"haba"},"finish_reason":null}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+        "data: [DONE]",
+    ]
+    client._client.stream = MagicMock(return_value=_FakeStreamCtx(lines))
+    events = [e async for e in client.stream_chat([{"role": "user", "content": "hi"}])]
+    assert events == [
+        {"type": "content", "text": "Mer"},
+        {"type": "content", "text": "haba"},
+    ]
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_accumulates_tool_call_across_chunks():
+    """vLLM bir tool_call'ı birden çok chunk'a bölebilir (id+name ilk chunk'ta,
+    arguments parça parça) — hepsi index'e göre biriktirilip finish_reason
+    'tool_calls' olunca tek bir olay olarak yield edilmeli."""
+    client = LLMClient("http://localhost:9999", model="m")
+
+    def _chunk(tool_call_delta: dict, finish_reason: str | None) -> str:
+        payload = {"choices": [{"delta": {"tool_calls": [tool_call_delta]}, "finish_reason": finish_reason}]}
+        return f"data: {json.dumps(payload)}"
+
+    lines = [
+        _chunk({"index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "read_file", "arguments": ""}}, None),
+        _chunk({"index": 0, "function": {"arguments": '{"path": '}}, None),
+        _chunk({"index": 0, "function": {"arguments": '"x.txt"}'}}, "tool_calls"),
+        "data: [DONE]",
+    ]
+    client._client.stream = MagicMock(return_value=_FakeStreamCtx(lines))
+    events = [e async for e in client.stream_chat([{"role": "user", "content": "x.txt oku"}])]
+    assert len(events) == 1
+    assert events[0]["type"] == "tool_calls"
+    call = events[0]["tool_calls"][0]
+    assert call["id"] == "call_1"
+    assert call["function"]["name"] == "read_file"
+    assert call["function"]["arguments"] == '{"path": "x.txt"}'
+    await client.close()
+
+
+# ── AgentRunner.stream_task() — streaming tool-calling döngüsü ─────────────
+
+def _fake_stream_chat(event_batches: list[list[dict]]):
+    """Her çağrıda sıradaki event listesini yield eden sahte LLMClient.stream_chat."""
+    batches = iter(event_batches)
+
+    async def _stream(messages, tools=None):
+        for event in next(batches):
+            yield event
+
+    return _stream
+
+
+@pytest.mark.asyncio
+async def test_stream_task_streams_tool_call_notice_and_continues():
+    from backend.tools.sandbox import ToolResult
+
+    mock_llm = MagicMock()
+    mock_llm.stream_chat = _fake_stream_chat([
+        [
+            {"type": "tool_calls", "tool_calls": [{
+                "id": "call_1", "type": "function",
+                "function": {"name": "read_file", "arguments": '{"path": "x.txt"}'},
+            }]},
+        ],
+        [{"type": "content", "text": "Dosya okundu."}],
+    ])
+
+    with patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "dosya içeriği")
+         )) as mock_dispatch:
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        chunks = [c async for c in runner.stream_task("x.txt dosyasını oku")]
+
+    full = "".join(chunks)
+    assert "[tool_call] read_file" in full
+    assert "[tool_result] read_file: ok" in full
+    assert "Dosya okundu." in full
+    mock_dispatch.assert_awaited_once_with(
+        AgentRole.H1, "read_file", {"path": "x.txt"}, worktree_root_for(AgentRole.H1)
+    )
+    assert runner.status == "idle"
+
+
+@pytest.mark.asyncio
+async def test_stream_task_respects_max_tool_iterations():
+    always_tool_call = [{"type": "tool_calls", "tool_calls": [{
+        "id": "call_x", "type": "function",
+        "function": {"name": "read_file", "arguments": "{}"},
+    }]}]
+    from backend.tools.sandbox import ToolResult
+
+    mock_llm = MagicMock()
+    mock_llm.stream_chat = _fake_stream_chat([always_tool_call] * 20)
+
+    with patch("backend.agents.engine.tools_for_role", return_value=[{"type": "function"}]), \
+         patch("backend.agents.engine.dispatch_tool_call", new=AsyncMock(
+             return_value=ToolResult(True, "ok")
+         )):
+        from backend.agents import engine as engine_module
+
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        chunks = [c async for c in runner.stream_task("sonsuz döngü dene")]
+
+    full = "".join(chunks)
+    assert str(engine_module.MAX_TOOL_ITERATIONS) in full
+    assert runner.status == "idle"

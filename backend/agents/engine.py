@@ -80,16 +80,49 @@ class LLMClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def stream_chat(self, messages: list[dict]) -> AsyncIterator[str]:
+    async def stream_chat(
+        self, messages: list[dict], tools: list[dict] | None = None
+    ) -> AsyncIterator[dict]:
+        """OpenAI/vLLM streaming formatını ayrıştırır.
+
+        İki tür olay yield eder: `{"type": "content", "text": ...}` (metin
+        parçası) ve `{"type": "tool_calls", "tool_calls": [...]}` (stream
+        `finish_reason: "tool_calls"` ile bitince, parça parça gelen
+        `delta.tool_calls`'ların index bazında biriktirilmiş hali — vLLM/OpenAI
+        her tool_call'ı birden çok chunk'a (id+name ilk chunk'ta, arguments
+        parça parça) bölebilir, bu yüzden tek seferde gelmez.
+        """
         payload = {"model": self.model, "messages": messages, "stream": True}
+        if tools:
+            payload["tools"] = tools
+        tool_calls_acc: dict[int, dict] = {}
         async with self._client.stream("POST", "/v1/chat/completions", json=payload) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
-                if line.startswith("data: ") and line != "data: [DONE]":
-                    data = json.loads(line[6:])
-                    delta = data["choices"][0].get("delta", {}).get("content", "")
-                    if delta:
-                        yield delta
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                data = json.loads(line[6:])
+                choice = data["choices"][0]
+                delta = choice.get("delta", {})
+                content = delta.get("content")
+                if content:
+                    yield {"type": "content", "text": content}
+                for tc in delta.get("tool_calls") or []:
+                    idx = tc.get("index", 0)
+                    slot = tool_calls_acc.setdefault(
+                        idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+                    )
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["function"]["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += fn["arguments"]
+                if choice.get("finish_reason") == "tool_calls":
+                    ordered = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+                    tool_calls_acc.clear()
+                    yield {"type": "tool_calls", "tool_calls": ordered}
 
     async def close(self):
         await self._client.aclose()
@@ -179,16 +212,58 @@ class AgentRunner:
                 self._current_task = None
 
     async def stream_task(self, prompt: str) -> AsyncIterator[str]:
+        """`run_task` ile aynı tool-calling döngüsü, akan metin olarak.
+
+        Hangi aracın çağrıldığı ve sonucu `[tool_call]`/`[tool_result]`
+        satırları olarak akışa karışır (masaüstü istemcide canlı görünür) —
+        ayrı bir yapılandırılmış olay kanalı yok, WebSocket tarafı zaten düz
+        metin akışı bekliyor (`app.py`'deki `stream_chunk`).
+        """
         async with self._lock:
             self._status = "streaming"
             self.history.append({"role": "user", "content": prompt})
             self._trim_history()
-            full = ""
+            role = self.defn.role
+            tools = tools_for_role(role) or None
+            worktree_root = worktree_root_for(role)
             try:
-                async for chunk in self.llm.stream_chat(self.history):
-                    full += chunk
-                    yield chunk
-                self.history.append({"role": "assistant", "content": full})
+                for _ in range(MAX_TOOL_ITERATIONS):
+                    content_parts: list[str] = []
+                    tool_calls: list[dict] = []
+                    async for event in self.llm.stream_chat(self.history, tools=tools):
+                        if event["type"] == "content":
+                            content_parts.append(event["text"])
+                            yield event["text"]
+                        elif event["type"] == "tool_calls":
+                            tool_calls = event["tool_calls"]
+
+                    if not tool_calls:
+                        self.history.append({"role": "assistant", "content": "".join(content_parts)})
+                        return
+
+                    self.history.append({
+                        "role": "assistant",
+                        "content": "".join(content_parts) or None,
+                        "tool_calls": tool_calls,
+                    })
+                    for call in tool_calls:
+                        name = call["function"]["name"]
+                        yield f"\n[tool_call] {name}\n"
+                        try:
+                            args = json.loads(call["function"]["arguments"] or "{}")
+                        except (ValueError, TypeError) as e:
+                            result = ToolResult(False, f"Geçersiz tool argümanı JSON: {e}", 400)
+                        else:
+                            result = await dispatch_tool_call(role, name, args, worktree_root)
+                        status = "ok" if result.ok else "hata"
+                        yield f"[tool_result] {name}: {status} — {result.output[:200]}\n"
+                        self.history.append({
+                            "role": "tool",
+                            "tool_call_id": call.get("id", ""),
+                            "content": json.dumps(result.to_dict()),
+                        })
+                    self._trim_history()
+                yield f"\n[hata] Maksimum tool-calling iterasyonu ({MAX_TOOL_ITERATIONS}) aşıldı.\n"
             finally:
                 self._status = "idle"
 
