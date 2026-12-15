@@ -27,7 +27,7 @@ function MessageContent({ content }) {
   });
 }
 
-export default function ChatPanel({ onSend, streamBuffer, streaming, connected }) {
+export default function ChatPanel({ onSend, streamBuffer, streaming, connected, lastError }) {
   const [messages, setMessages] = useState([
     { role:"assistant", content:"Merhaba! Ben Mert Swarm koordinatörüyüm. Ne yapmamı istiyorsun?", agent:"Koordinatör" }
   ]);
@@ -117,6 +117,9 @@ export default function ChatPanel({ onSend, streamBuffer, streaming, connected }
           {connected?"● Bağlı":"○ Bağlantı yok"}
         </span>
         {streaming && <span style={{ fontSize:11, color:"var(--accent)" }}>⟳ Yanıt üretiliyor…</span>}
+        {!streaming && lastError && (
+          <span style={{ fontSize:11, color:"var(--red)" }}>⚠ {lastError}</span>
+        )}
       </div>
     </div>
   );

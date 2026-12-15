@@ -9,7 +9,7 @@ import SettingsPanel from "./components/SettingsPanel";
 
 export default function App() {
   const [activeNav, setActiveNav] = useState("new");
-  const { agentStatus, connected, authError, streamBuffer, streaming, sendMessage } = useSwarm();
+  const { agentStatus, connected, authError, streamBuffer, streaming, lastError, sendMessage } = useSwarm();
 
   return (
     <div style={{ display:"flex", height:"100vh", overflow:"hidden", background:"var(--bg-deep)" }}>
@@ -29,7 +29,7 @@ export default function App() {
         {activeNav === "settings" ? (
           <SettingsPanel />
         ) : (
-          <ChatPanel onSend={sendMessage} streamBuffer={streamBuffer} streaming={streaming} connected={connected} />
+          <ChatPanel onSend={sendMessage} streamBuffer={streamBuffer} streaming={streaming} connected={connected} lastError={lastError} />
         )}
       </main>
       <RightPanel agentStatus={agentStatus} />
