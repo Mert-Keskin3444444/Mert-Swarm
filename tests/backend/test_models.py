@@ -106,7 +106,7 @@ def test_switch_model_success_updates_active_model_and_engine(monkeypatch):
         "QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ", "awq_marlin", "qwen3_coder"
     )
     mock_engine.set_active_model.assert_called_once_with(
-        "QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ"
+        "QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ", "qwen3_coder"
     )
     assert models_module._active_model_id == "qwen3-coder-30b-a3b-awq"
     assert app_module._vllm_ready is False

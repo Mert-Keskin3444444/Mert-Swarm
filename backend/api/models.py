@@ -111,7 +111,7 @@ async def switch_model(
     _active_model_id = model["id"]
     app_module._vllm_ready = False
     if app_module.engine is not None:
-        app_module.engine.set_active_model(model["repo"])
+        app_module.engine.set_active_model(model["repo"], model.get("tool_call_parser"))
     return {"ok": True, "status": "switching"}
 
 

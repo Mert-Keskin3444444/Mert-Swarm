@@ -653,12 +653,12 @@ class TestCleanHistoryMode:
         mock_llm = MagicMock()
         runner = AgentRunner(AgentRole.H1, mock_llm)
         runner.history = [
-            {"role": "system", "content": runner.defn.system_prompt},
+            {"role": "system", "content": runner._system_prompt()},
             {"role": "user", "content": "eski mesaj"},
             {"role": "assistant", "content": "eski cevap"},
         ]
         await runner.reset_history()
-        assert runner.history == [{"role": "system", "content": runner.defn.system_prompt}]
+        assert runner.history == [{"role": "system", "content": runner._system_prompt()}]
 
     @pytest.mark.asyncio
     async def test_reset_history_waits_for_running_task_lock(self):
@@ -676,7 +676,7 @@ class TestCleanHistoryMode:
         await asyncio.sleep(0.01)  # kilidin alındığından emin ol
         await runner.reset_history()
         await hold_task
-        assert runner.history == [{"role": "system", "content": runner.defn.system_prompt}]
+        assert runner.history == [{"role": "system", "content": runner._system_prompt()}]
 
     @pytest.mark.asyncio
     async def test_swarm_engine_reset_agent_resets_only_that_role(self):
@@ -720,3 +720,58 @@ class TestCleanHistoryMode:
         finally:
             monkeypatch.delenv("MERT_SWARM_MAX_HISTORY_MESSAGES", raising=False)
             importlib.reload(engine_module)
+
+
+class TestModelSwitchSystemPrompt:
+    """FAZ 4 — model-switch sonrası hermes few-shot eki sadece hermes aktifken
+    kalmalı (Kural Uyumcu'nun canlı A40 bulgusu: Qwen3-Coder'ın native
+    qwen3_coder parser'ı few-shot'la saptırılırsa tool_calls boş dönüyordu)."""
+
+    def test_agent_runner_defaults_to_hermes_fewshot(self):
+        mock_llm = MagicMock()
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        assert "<tool_call>" in runner.history[0]["content"]
+
+    def test_agent_runner_omits_fewshot_for_qwen3_coder_parser(self):
+        mock_llm = MagicMock()
+        runner = AgentRunner(AgentRole.H1, mock_llm, tool_call_parser="qwen3_coder")
+        assert "<tool_call>" not in runner.history[0]["content"]
+
+    def test_set_tool_call_parser_updates_system_message_in_place(self):
+        mock_llm = MagicMock()
+        runner = AgentRunner(AgentRole.H1, mock_llm)
+        runner.history.append({"role": "user", "content": "merhaba"})
+
+        runner.set_tool_call_parser("qwen3_coder")
+
+        assert "<tool_call>" not in runner.history[0]["content"]
+        # Konuşma geçmişi korunmalı — sadece sistem mesajı güncellendi.
+        assert runner.history[1] == {"role": "user", "content": "merhaba"}
+
+    @pytest.mark.asyncio
+    async def test_swarm_engine_set_active_model_propagates_parser_to_all_agents(self):
+        engine = SwarmEngine.__new__(SwarmEngine)
+        engine.llm = MagicMock()
+        engine.active_tool_call_parser = "hermes"
+        engine.agents = {role: AgentRunner(role, engine.llm) for role in AgentRole}
+
+        engine.set_active_model("QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ", "qwen3_coder")
+
+        assert engine.llm.set_model.call_count == 1
+        assert engine.active_tool_call_parser == "qwen3_coder"
+        for role, runner in engine.agents.items():
+            if AGENTS[role].allowed_tool_roles:
+                assert "<tool_call>" not in runner.history[0]["content"], role
+
+    def test_swarm_engine_set_active_model_without_parser_keeps_prompts_unchanged(self):
+        engine = SwarmEngine.__new__(SwarmEngine)
+        engine.llm = MagicMock()
+        engine.active_tool_call_parser = "hermes"
+        runner = AgentRunner(AgentRole.H1, engine.llm)
+        engine.agents = {AgentRole.H1: runner}
+        original_prompt = runner.history[0]["content"]
+
+        engine.set_active_model("org/some-other-model")
+
+        assert runner.history[0]["content"] == original_prompt
+        assert engine.active_tool_call_parser == "hermes"
