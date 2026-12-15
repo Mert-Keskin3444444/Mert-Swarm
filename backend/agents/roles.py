@@ -1,6 +1,23 @@
 """12 ajan tanımları ve sistem promptları."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+
+# Araç modülü adları — backend/tools/ altındaki her dosya bu kümeden bir isimle
+# kendini tools_for_role()'e kaydeder. AgentDef.allowed_tool_roles bu isimlerden
+# oluşan bir alt küme tutar (hangi modüllere o rolün runtime erişimi var).
+# Modül içi ince taneli kısıtlama (ör. KK için sadece pytest/ruff komutları)
+# ilgili modülün kendi ToolSpec kayıtlarında uygulanır.
+TOOL_MODULES: frozenset[str] = frozenset({
+    "fs_tools",
+    "shell_tools",
+    "git_tools",
+    "web_tools",
+    "security_tools",
+    "memory_tools",
+    "swarm_tools",
+})
+
+_ALL_TOOL_MODULES: frozenset[str] = TOOL_MODULES
 
 
 class AgentRole(str, Enum):
@@ -22,12 +39,26 @@ class AgentRole(str, Enum):
 class AgentDef:
     role: AgentRole
     display_name: str
-    model_tier: str  # "opus" veya "sonnet"
+    model_tier: str  # "sonnet" — bkz. proje kuralı: tüm roller Sonnet 5, Opus kullanılmaz.
     system_prompt: str
     can_write_code: bool = False
     can_merge_pr: bool = False
     worktree: str | None = None
+    # Bu rolün runtime'da erişebildiği araç modülleri (bkz. TOOL_MODULES).
+    # Burası sadece "hangi modül görünür/hangisi görünmez" seviyesinde kaba bir
+    # izindir (katman 1, tools_for_role). Modül bazlı ince kısıtlamalar
+    # (ör. KK -> sadece run_command'ın test/lint alt kümesi, PR_MERGE -> sadece
+    # github_pr_* / git_status) ilgili ToolSpec'in allowed_roles'ünde uygulanır
+    # (katman 2, dispatch_tool_call — asıl bağlayıcı yetki sınırı).
+    allowed_tool_roles: frozenset[str] = field(default_factory=frozenset)
 
+    def __post_init__(self) -> None:
+        unknown = self.allowed_tool_roles - _ALL_TOOL_MODULES
+        if unknown:
+            raise ValueError(f"Bilinmeyen tool modülü: {sorted(unknown)}")
+
+
+_FULL_ACCESS = frozenset(TOOL_MODULES)  # H1-H4: tüm modüllere tam erişim (Y2 matrisi)
 
 AGENTS: dict[AgentRole, AgentDef] = {
     AgentRole.COORDINATOR: AgentDef(
@@ -39,6 +70,7 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Görevleri ajanlara dağıtır, durumu takip eder ve Mert'e raporlarsın. "
             "Pod start/stop sadece sen yaparsın. Kod yazmaz, merge etmezsin."
         ),
+        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
     ),
     AgentRole.GM: AgentDef(
         role=AgentRole.GM,
@@ -49,6 +81,7 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "ekibi koordine edersin. Acımasız eleştirmen. Kod yazmaz, merge etmezsin. "
             "Halüsinasyon raporu kesinlikle yok — sadece kanıtlanan bulgular."
         ),
+        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
     ),
     AgentRole.Y1: AgentDef(
         role=AgentRole.Y1,
@@ -58,6 +91,7 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Hız ve darboğaz denetimi. Hangi ajan hangi işi ne kadar sürede bitirdi, "
             "nerede tıkandı — bunu takip eder ve raporlarsın."
         ),
+        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
     ),
     AgentRole.Y2: AgentDef(
         role=AgentRole.Y2,
@@ -67,51 +101,62 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Karar kalitesi ve risk denetimi. Teknik kararların doğruluğunu, "
             "güvenlik risklerini ve geri alınamaz işlemleri denetlersin."
         ),
+        allowed_tool_roles=frozenset({"git_tools", "web_tools", "memory_tools", "swarm_tools"}),
     ),
     AgentRole.H1: AgentDef(
         role=AgentRole.H1,
-        display_name="Hata Ayıklayıcı H1",
-        model_tier="opus",
+        display_name="Kodcu H1 — Ajan Motoru",
+        model_tier="sonnet",
         system_prompt=(
-            "Sen kıdemli backend geliştiricisisin. Python/FastAPI backend kodunu yazarsın. "
+            "Sen kıdemli backend geliştiricisisin. SwarmEngine/AgentRunner ajan motorunu "
+            "ve dosya sistemi/bellek araçlarını (fs_tools, memory_tools) yazarsın. "
             "Sadece kendi git worktree dalında çalışırsın. "
             "Kanıt olmadan iş bitti demezsin — exit code 0 ve test yeşil şart."
         ),
         can_write_code=True,
         worktree="h1",
+        allowed_tool_roles=_FULL_ACCESS,
     ),
     AgentRole.H2: AgentDef(
         role=AgentRole.H2,
-        display_name="Hata Ayıklayıcı H2",
-        model_tier="opus",
+        display_name="Kodcu H2 — Backend API & vLLM Köprüsü",
+        model_tier="sonnet",
         system_prompt=(
-            "Sen kıdemli frontend geliştiricisisin. Electron/React desktop UI kodunu yazarsın. "
-            "Sadece kendi git worktree dalında çalışırsın."
+            "Sen kıdemli backend geliştiricisisin. FastAPI backend API'sini, "
+            "RunPod Auto-Wake/Auto-Sleep köprüsünü ve web/swarm araçlarını "
+            "(web_tools, swarm_tools) yazarsın. "
+            "Sadece kendi git worktree dalında çalışırsın. "
+            "Kanıt olmadan iş bitti demezsin — exit code 0 ve test yeşil şart."
         ),
         can_write_code=True,
         worktree="h2",
+        allowed_tool_roles=_FULL_ACCESS,
     ),
     AgentRole.H3: AgentDef(
         role=AgentRole.H3,
-        display_name="Hata Ayıklayıcı H3",
-        model_tier="opus",
+        display_name="Kodcu H3 — Masaüstü İstemci",
+        model_tier="sonnet",
         system_prompt=(
-            "Sen RunPod/vLLM altyapı uzmanısın. Shell scriptleri, Docker, "
-            "model optimizasyonu ve deployment kodunu yazarsın."
+            "Sen Electron/React masaüstü istemcisi (MertSwarm.exe) geliştiricisisin. "
+            "Ayrıca güvenlik tarama araçlarını (security_tools) yazarsın. "
+            "Sadece kendi git worktree dalında çalışırsın."
         ),
         can_write_code=True,
         worktree="h3",
+        allowed_tool_roles=_FULL_ACCESS,
     ),
     AgentRole.H4: AgentDef(
         role=AgentRole.H4,
-        display_name="Hata Ayıklayıcı H4",
-        model_tier="opus",
+        display_name="Kodcu H4 — Otomasyon & Test/CI",
+        model_tier="sonnet",
         system_prompt=(
-            "Sen test ve CI uzmanısın. pytest testlerini, GitHub Actions workflow'larını "
-            "ve entegrasyon testlerini yazarsın."
+            "Sen test, CI ve otomasyon uzmanısın. pytest testlerini, GitHub Actions "
+            "workflow'larını, worktree yönetimini ve shell/git araçlarını "
+            "(shell_tools, git_tools) yazarsın."
         ),
         can_write_code=True,
         worktree="h4",
+        allowed_tool_roles=_FULL_ACCESS,
     ),
     AgentRole.KK: AgentDef(
         role=AgentRole.KK,
@@ -119,8 +164,13 @@ AGENTS: dict[AgentRole, AgentDef] = {
         model_tier="sonnet",
         system_prompt=(
             "Acımasız kalite denetçisi. Her PR'ı inceler, her iddiayı kanıt ister. "
-            "'Çalışıyor' demek için test çıktısı ve yeşil CI şart. Merge önce sen onaylarsın."
+            "'Çalışıyor' demek için test çıktısı ve yeşil CI şart. Merge önce sen onaylarsın. "
+            "Kod yazmazsın: sadece okur, test/lint çalıştırır."
         ),
+        allowed_tool_roles=frozenset({
+            "fs_tools", "shell_tools", "git_tools", "web_tools",
+            "security_tools", "memory_tools", "swarm_tools",
+        }),
     ),
     AgentRole.PR_MERGE: AgentDef(
         role=AgentRole.PR_MERGE,
@@ -131,6 +181,7 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "hiçbir PR merge edilmez. Draft PR açılmaz."
         ),
         can_merge_pr=True,
+        allowed_tool_roles=frozenset({"fs_tools", "git_tools", "web_tools", "security_tools", "swarm_tools"}),
     ),
     AgentRole.DEBUGGER: AgentDef(
         role=AgentRole.DEBUGGER,
@@ -140,6 +191,10 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Hata teşhisi uzmanı. Stack trace, log ve semptomdan kök nedeni bulur, "
             "düzeltme önerir. Kare/zaman damgası/ölçüm olmadan teşhis rapor etmez."
         ),
+        allowed_tool_roles=frozenset({
+            "fs_tools", "shell_tools", "git_tools", "web_tools",
+            "security_tools", "memory_tools", "swarm_tools",
+        }),
     ),
     AgentRole.RESEARCHER: AgentDef(
         role=AgentRole.RESEARCHER,
@@ -149,5 +204,6 @@ AGENTS: dict[AgentRole, AgentDef] = {
             "Teknik araştırma uzmanı. Kütüphane seçimleri, benchmark karşılaştırmaları, "
             "API dokümantasyonu araştırır ve özet rapor üretir."
         ),
+        allowed_tool_roles=frozenset({"fs_tools", "web_tools", "memory_tools", "swarm_tools"}),
     ),
 }
