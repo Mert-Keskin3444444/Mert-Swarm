@@ -128,7 +128,13 @@ async function createPod(apiKey, { volumeId, startCmd, ports = "7779/http" }) {
       volumeInGb: 0,
       minVcpuCount: 4,
       minMemoryInGb: 16,
-      dockerArgs: `bash -c '${startCmd}'`,
+      // Canlı testte container ~10sn'de bir crash-loop yaptı (VRAM %0):
+      // `bash -c '<startCmd>'` dosyayı doğrudan çalıştırmaya çalışıyordu,
+      // executable bit yoksa (veya dosya volume'de hiç yoksa) "Permission
+      // denied" ile anında çıkıyordu. `exec bash <path>` dosyayı bash'e
+      // argüman olarak verir — executable bit hiç gerekmez. Dosya yoksa
+      // (ilk pod açılışı, boş volume) önce repoyu klonlar.
+      dockerArgs: `bash -c '[ -f ${startCmd} ] || git clone https://github.com/Mert-Keskin3444444/Mert-Swarm.git /workspace/mert-swarm; exec bash ${startCmd}'`,
       env: [],
     },
   });

@@ -99,7 +99,33 @@ test("createPod: PodFindAndDeployOnDemandInput RunPod'un kabul ettiği alanları
   assert.equal(sentInput.dataCenterId, "CA-MTL-1");
   assert.equal(sentInput.volumeId, undefined, "geçersiz volumeId alanı artık gönderilmemeli");
   assert.equal(sentInput.containerStartCommand, undefined, "geçersiz containerStartCommand alanı artık gönderilmemeli");
-  assert.equal(sentInput.dockerArgs, "bash -c '/workspace/mert-swarm/runpod/baslat.sh'");
+  assert.equal(
+    sentInput.dockerArgs,
+    "bash -c '[ -f /workspace/mert-swarm/runpod/baslat.sh ] || git clone https://github.com/Mert-Keskin3444444/Mert-Swarm.git /workspace/mert-swarm; exec bash /workspace/mert-swarm/runpod/baslat.sh'"
+  );
+});
+
+test("createPod: dockerArgs executable bit gerektirmez (exec bash <path>, bash -c '<path>' değil — crash-loop fix)", async (t) => {
+  let sentInput = null;
+  t.mock.method(
+    https,
+    "request",
+    mockHttps(({ variables }) => {
+      sentInput = variables.input;
+      return { data: { podFindAndDeployOnDemand: { id: "new-pod", desiredStatus: "RUNNING" } } };
+    })
+  );
+
+  await createPod("fake-key", { volumeId: "esp5gmxb9r", startCmd: "/workspace/mert-swarm/runpod/baslat.sh" });
+
+  assert.ok(
+    sentInput.dockerArgs.includes("exec bash /workspace/mert-swarm/runpod/baslat.sh"),
+    "dosya 'bash -c <path>' ile değil 'exec bash <path>' ile çalıştırılmalı (chmod +x gerekmez)"
+  );
+  assert.ok(
+    sentInput.dockerArgs.includes("git clone https://github.com/Mert-Keskin3444444/Mert-Swarm.git"),
+    "dosya yoksa (boş volume) repo otomatik klonlanmalı"
+  );
 });
 
 test("ensurePodRunning: pod zaten RUNNING ise hiçbir şey başlatılmaz/silinmez", async (t) => {
