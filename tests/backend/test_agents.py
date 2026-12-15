@@ -775,3 +775,26 @@ class TestModelSwitchSystemPrompt:
 
         assert runner.history[0]["content"] == original_prompt
         assert engine.active_tool_call_parser == "hermes"
+
+    @pytest.mark.asyncio
+    async def test_stream_task_sees_updated_system_prompt_after_model_switch(self):
+        """GM'in çapraz kontrol talebi: model-switch sonrası stream_task
+        (WebSocket yolu), run_task gibi AYNI self.history'yi okuduğu için
+        güncel tool_call_parser'ı da görmeli — ayrı bir kopya/gecikme yok."""
+        mock_llm = MagicMock()
+        seen_messages: list[list[dict]] = []
+
+        async def _stream(messages, tools=None):
+            seen_messages.append(messages)
+            yield {"type": "content", "text": "ok"}
+
+        mock_llm.stream_chat = _stream
+        runner = AgentRunner(AgentRole.H1, mock_llm)  # varsayılan: hermes
+        assert "<tool_call>" in runner.history[0]["content"]
+
+        runner.set_tool_call_parser("qwen3_coder")  # model-switch'in yaptığı şey
+        chunks = [c async for c in runner.stream_task("merhaba")]
+
+        assert chunks == ["ok"]
+        sent_system_prompt = seen_messages[0][0]["content"]
+        assert "<tool_call>" not in sent_system_prompt
