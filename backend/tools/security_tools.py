@@ -13,17 +13,95 @@ Not: bandit/pip-audit her gerçek bulguda (düşük önemdekiler dahil) sıfırd
 farklı exit code döner, bu yüzden "başarısız" kararı exit code'a değil JSON
 çıktısındaki önem derecesine (severity) bakılarak verilir — bkz. _severity_at_least.
 """
+import ipaddress
 import json
 import re
 import shutil
 import socket
 import ssl
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
 from backend.tools.sandbox import ToolResult, _is_within, run_command
+
+# SSRF koruması (bkz. backend/tools/web_tools.py _validate_url ile aynı desen):
+# http_security_check hiçbir zaman özel/loopback/link-local adreslere veya bulut
+# metadata servisine (169.254.169.254) istek atmaz. Host DNS ile çözülüp IP
+# seviyesinde kontrol edilir. Ayrıca httpx'in otomatik follow_redirects'i
+# KULLANILMAZ — her redirect hop'u manuel olarak tekrar doğrulanır, aksi halde
+# güvenli görünen bir URL, dahili bir adrese yönlendirerek bu korumayı atlatabilirdi.
+_ALLOWED_SCHEMES = {"http", "https"}
+_BLOCKED_HOSTNAMES = {"localhost", "metadata.google.internal"}
+_CLOUD_METADATA_IP = ipaddress.ip_address("169.254.169.254")
+_MAX_REDIRECTS = 5
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip == _CLOUD_METADATA_IP
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _validate_url(url: str) -> str | None:
+    """SSRF koruması. Sorun yoksa None, varsa kullanıcıya gösterilecek hata metni döner."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "Geçersiz URL."
+    if parsed.scheme not in _ALLOWED_SCHEMES:
+        return "Sadece http/https URL'lere izin verilir."
+    host = parsed.hostname or ""
+    if not host or host.lower() in _BLOCKED_HOSTNAMES:
+        return "Erişim reddedildi: yasaklı host."
+    try:
+        ip = ipaddress.ip_address(host)
+        if _is_blocked_ip(ip):
+            return "Erişim reddedildi: özel/dahili/metadata ağ adresi."
+        return None
+    except ValueError:
+        pass  # host bir IP değil, DNS ile çözülecek
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return f"Host çözümlenemedi: {host}"
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if _is_blocked_ip(ip):
+            return "Erişim reddedildi: özel/dahili/metadata ağ adresi."
+    return None
+
+
+async def _validated_get(url: str, timeout: float) -> tuple[httpx.Response | None, str | None]:
+    """SSRF korumalı GET: her redirect hop'u takip edilmeden önce yeniden doğrulanır."""
+    err = _validate_url(url)
+    if err:
+        return None, err
+    current = url
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        for _ in range(_MAX_REDIRECTS + 1):
+            try:
+                resp = await client.get(current)
+            except httpx.HTTPError as e:
+                return None, f"HTTP isteği başarısız: {e}"
+            if resp.is_redirect:
+                location = resp.headers.get("location")
+                if not location:
+                    return None, "Redirect yanıtında Location başlığı yok."
+                current = urljoin(current, location)
+                err = _validate_url(current)
+                if err:
+                    return None, f"Redirect reddedildi ({current}): {err}"
+                continue
+            return resp, None
+    return None, f"Çok fazla redirect (>{_MAX_REDIRECTS})."
 
 _SEVERITY_ORDER = {"LOW": 0, "MODERATE": 1, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
 
@@ -279,12 +357,18 @@ async def http_security_check(url: str, timeout: float = 10.0) -> ToolResult:
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return ToolResult(False, "Geçersiz URL (http:// veya https:// ile başlamalı).", 1)
 
+    validation_err = _validate_url(url)
+    if validation_err:
+        return ToolResult(False, validation_err, 403)
+
     lines = [f"Hedef: {url}"]
     ok = True
 
-    try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            resp = await client.get(url)
+    resp, err = await _validated_get(url, timeout)
+    if err:
+        ok = False
+        lines.append(err)
+    else:
         lines.append(f"HTTP durum kodu: {resp.status_code}")
         missing = [h for h in SECURITY_HEADERS if h not in resp.headers]
         if missing:
@@ -295,9 +379,6 @@ async def http_security_check(url: str, timeout: float = 10.0) -> ToolResult:
         server = resp.headers.get("Server")
         if server:
             lines.append(f"Bilgi: Server başlığı sürüm bilgisi sızdırıyor olabilir: {server}")
-    except httpx.HTTPError as e:
-        ok = False
-        lines.append(f"HTTP isteği başarısız: {e}")
 
     if parsed.scheme == "https":
         port = parsed.port or 443

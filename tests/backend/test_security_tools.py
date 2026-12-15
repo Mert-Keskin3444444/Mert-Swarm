@@ -1,6 +1,5 @@
 """security_tools.py unit testleri."""
 from pathlib import Path
-from typing import ClassVar
 
 import httpx
 import pytest
@@ -236,6 +235,44 @@ async def test_dependency_audit_npm_runs_for_package_json(tmp_path, monkeypatch)
 # --- http_security_check ---------------------------------------------------
 
 
+def _mock_public_dns(monkeypatch, ip: str = "93.184.216.34"):
+    """DNS çözümlemesini sahte bir PUBLIC IP'ye yönlendirir (gerçek ağ erişimi/flaky testler olmasın)."""
+
+    def fake_getaddrinfo(host, *args, **kwargs):
+        return [(2, 1, 6, "", (ip, 0))]
+
+    monkeypatch.setattr(security_tools.socket, "getaddrinfo", fake_getaddrinfo)
+
+
+class _FakeResponse:
+    is_redirect = False
+
+    def __init__(self, status_code=200, headers=None):
+        self.status_code = status_code
+        self.headers = headers or {}
+
+
+class _FakeClient:
+    """httpx.AsyncClient yerine geçer; `responses` sırayla her .get() çağrısına döner."""
+
+    def __init__(self, responses=None, raise_error=None, **kwargs):
+        self._responses = list(responses or [])
+        self._raise_error = raise_error
+        self.requested_urls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def get(self, url):
+        self.requested_urls.append(url)
+        if self._raise_error:
+            raise self._raise_error
+        return self._responses.pop(0)
+
+
 @pytest.mark.asyncio
 async def test_http_security_check_invalid_url():
     result = await http_security_check("not-a-url")
@@ -245,103 +282,132 @@ async def test_http_security_check_invalid_url():
 
 @pytest.mark.asyncio
 async def test_http_security_check_missing_headers(monkeypatch):
-    class FakeResponse:
-        status_code = 200
-        headers: ClassVar[dict] = {}
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        async def get(self, url):
-            return FakeResponse()
-
-    monkeypatch.setattr(security_tools.httpx, "AsyncClient", FakeClient)
-    result = await http_security_check("http://example-test.invalid")
+    _mock_public_dns(monkeypatch)
+    monkeypatch.setattr(
+        security_tools.httpx, "AsyncClient",
+        lambda *a, **kw: _FakeClient(responses=[_FakeResponse(headers={})]),
+    )
+    result = await http_security_check("http://example.com")
     assert not result.ok
     assert "Eksik güvenlik başlıkları" in result.output
 
 
 @pytest.mark.asyncio
 async def test_http_security_check_all_headers_present(monkeypatch):
-    class FakeResponse:
-        status_code = 200
-        headers: ClassVar[dict] = {h: "1" for h in security_tools.SECURITY_HEADERS}
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        async def get(self, url):
-            return FakeResponse()
-
-    monkeypatch.setattr(security_tools.httpx, "AsyncClient", FakeClient)
+    _mock_public_dns(monkeypatch)
+    headers = {h: "1" for h in security_tools.SECURITY_HEADERS}
+    monkeypatch.setattr(
+        security_tools.httpx, "AsyncClient",
+        lambda *a, **kw: _FakeClient(responses=[_FakeResponse(headers=headers)]),
+    )
     # https ile çağırırsak gerçek TLS bağlantısı deneneceğinden http kullanıyoruz.
-    result = await http_security_check("http://example-test.invalid")
+    result = await http_security_check("http://example.com")
     assert result.ok
     assert "Tüm standart güvenlik başlıkları mevcut." in result.output
 
 
 @pytest.mark.asyncio
 async def test_http_security_check_http_error(monkeypatch):
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        async def get(self, url):
-            raise httpx.ConnectError("bağlantı reddedildi")
-
-    monkeypatch.setattr(security_tools.httpx, "AsyncClient", FakeClient)
-    result = await http_security_check("http://example-test.invalid")
+    _mock_public_dns(monkeypatch)
+    monkeypatch.setattr(
+        security_tools.httpx, "AsyncClient",
+        lambda *a, **kw: _FakeClient(raise_error=httpx.ConnectError("bağlantı reddedildi")),
+    )
+    result = await http_security_check("http://example.com")
     assert not result.ok
     assert "HTTP isteği başarısız" in result.output
 
 
 @pytest.mark.asyncio
 async def test_http_security_check_tls_failure(monkeypatch):
-    class FakeResponse:
-        status_code = 200
-        headers: ClassVar[dict] = {h: "1" for h in security_tools.SECURITY_HEADERS}
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        async def get(self, url):
-            return FakeResponse()
+    _mock_public_dns(monkeypatch)
+    headers = {h: "1" for h in security_tools.SECURITY_HEADERS}
+    monkeypatch.setattr(
+        security_tools.httpx, "AsyncClient",
+        lambda *a, **kw: _FakeClient(responses=[_FakeResponse(headers=headers)]),
+    )
 
     def fake_create_connection(*args, **kwargs):
         raise OSError("bağlantı zaman aşımı")
 
-    monkeypatch.setattr(security_tools.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(security_tools.socket, "create_connection", fake_create_connection)
-    result = await http_security_check("https://example-test.invalid")
+    result = await http_security_check("https://example.com")
     assert not result.ok
     assert "TLS kontrolü başarısız" in result.output
+
+
+# --- http_security_check: SSRF koruması -------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_http_security_check_blocks_localhost():
+    result = await http_security_check("http://localhost/")
+    assert not result.ok
+    assert result.exit_code == 403
+    assert "yasaklı host" in result.output
+
+
+@pytest.mark.asyncio
+async def test_http_security_check_blocks_loopback_ip_literal():
+    result = await http_security_check("http://127.0.0.1:8000/")
+    assert not result.ok
+    assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_http_security_check_blocks_cloud_metadata_ip():
+    result = await http_security_check("http://169.254.169.254/latest/meta-data/")
+    assert not result.ok
+    assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_http_security_check_blocks_private_ip_literal():
+    for ip in ("10.0.0.5", "172.16.0.1", "192.168.1.1"):
+        result = await http_security_check(f"http://{ip}/")
+        assert not result.ok
+        assert result.exit_code == 403
+
+
+@pytest.mark.asyncio
+async def test_http_security_check_blocks_dns_resolving_to_private_ip(monkeypatch):
+    _mock_public_dns(monkeypatch, ip="10.1.2.3")
+    result = await http_security_check("http://internal.example.com/")
+    assert not result.ok
+    assert result.exit_code == 403
+    assert "özel/dahili/metadata" in result.output
+
+
+@pytest.mark.asyncio
+async def test_http_security_check_blocks_redirect_to_private_ip(monkeypatch):
+    """Dış görünen bir URL, dahili bir adrese yönlendirirse yine reddedilmeli."""
+    _mock_public_dns(monkeypatch)
+    redirect_resp = _FakeResponse(status_code=302, headers={"location": "http://169.254.169.254/latest/meta-data/"})
+    redirect_resp.is_redirect = True
+    monkeypatch.setattr(
+        security_tools.httpx, "AsyncClient",
+        lambda *a, **kw: _FakeClient(responses=[redirect_resp]),
+    )
+    result = await http_security_check("http://example.com/")
+    assert not result.ok
+    assert "Redirect reddedildi" in result.output
+
+
+@pytest.mark.asyncio
+async def test_http_security_check_follows_safe_redirect(monkeypatch):
+    """Redirect hedefi de public ise normal şekilde takip edilip işlenmeli."""
+    _mock_public_dns(monkeypatch)
+    headers = {h: "1" for h in security_tools.SECURITY_HEADERS}
+    redirect_resp = _FakeResponse(status_code=301, headers={"location": "http://example.com/final"})
+    redirect_resp.is_redirect = True
+    final_resp = _FakeResponse(headers=headers)
+    monkeypatch.setattr(
+        security_tools.httpx, "AsyncClient",
+        lambda *a, **kw: _FakeClient(responses=[redirect_resp, final_resp]),
+    )
+    result = await http_security_check("http://example.com/")
+    assert result.ok
+    assert "Tüm standart güvenlik başlıkları mevcut." in result.output
 
 
 # --- register_tools() / TOOL_REGISTRY entegrasyonu --------------------------
