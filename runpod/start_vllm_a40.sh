@@ -15,6 +15,15 @@
 # =============================================================================
 set -euo pipefail
 
+# FlashInfer sampling kernel'inin JIT derlemesi bazı CUDA/toolchain
+# kombinasyonlarında `nvcc fatal: Unknown option --compress-mode=size`
+# hatasıyla başarısız oluyor ve bu da "Engine core initialization failed"
+# ile sessiz çöküşe yol açıyor (ara sıra başarılı olmalar muhtemelen
+# flashinfer JIT cache'inin önceden derlenmiş olmasına bağlıydı). Native
+# sampler'a dönerek JIT derlemesini tamamen devre dışı bırakıyoruz — bkz.
+# vLLM'in kendi uyarı mesajı (topk_topp_sampler.py).
+export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
+
 MODEL="${LLM_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct-AWQ}"
 MODEL_DIR="/workspace/llm/$(basename $MODEL)"
 PORT=8000
