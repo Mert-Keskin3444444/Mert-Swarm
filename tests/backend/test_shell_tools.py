@@ -61,6 +61,47 @@ async def test_run_command_cwd_outside_worktree_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_command_relative_cwd_resolved_against_worktree_root(tmp_path):
+    # H1 bulgusu (2026-12-15): göreli cwd önceden server process'inin kendi
+    # cwd'sine göre çözülüyordu, worktree_root'a göre değil — bu yüzden
+    # öngörülemezdi. Artık worktree_root'a göre çözülmeli.
+    root = tmp_path / "work"
+    (root / "sub").mkdir(parents=True)
+    result = await run_command(["pwd"], cwd="sub", worktree_root=str(root))
+    assert result.ok
+    assert result.output.strip() == str((root / "sub").resolve())
+
+
+@pytest.mark.asyncio
+async def test_run_command_relative_cwd_escaping_worktree_rejected(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    (tmp_path / "work-evil").mkdir()
+    result = await run_command(["pwd"], cwd="../work-evil", worktree_root=str(root))
+    assert not result.ok
+    assert "worktree dışı" in result.output
+
+
+@pytest.mark.asyncio
+async def test_start_service_relative_cwd_resolved_against_worktree_root(tmp_path):
+    root = tmp_path / "work"
+    (root / "sub").mkdir(parents=True)
+    result = await start_service(
+        "cwd-check",
+        [
+            "python3", "-c",
+            "import os, pathlib, time; pathlib.Path('cwd.txt').write_text(os.getcwd()); time.sleep(5)",
+        ],
+        cwd="sub",
+        worktree_root=str(root),
+    )
+    assert result.ok
+    await asyncio.sleep(0.3)
+    assert (root / "sub" / "cwd.txt").read_text() == str((root / "sub").resolve())
+    await stop_service("cwd-check", worktree_root=str(root))
+
+
+@pytest.mark.asyncio
 async def test_service_lifecycle_with_port(worktree):
     port = find_free_port()
     start = await start_service(

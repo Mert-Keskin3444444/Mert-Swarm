@@ -127,14 +127,20 @@ async def run_command(
     böylece 4 ajanın worktree'si farklı olsa da aynı semaforu paylaşırlar.
     """
     root = Path(worktree_root).resolve()
-    work_dir = Path(cwd).resolve()
+    cwd_path = Path(cwd)
+    # Göreli bir `cwd` worktree_root'a göre çözülür (server process'inin
+    # kendi cwd'sine göre DEĞİL) — aksi halde göreli yol öngörülemez/
+    # güvensiz olur (H1 bulgusu, canlı testte model relative/hayali mutlak
+    # yol denediğinde tutarsız sonuç). Mutlak bir `cwd` olduğu gibi çözülür.
+    work_dir = (cwd_path if cwd_path.is_absolute() else root / cwd_path).resolve()
     if not _is_within(work_dir, root):
         return ToolResult(False, "cwd worktree dışı.", 1)
+    resolved_cwd = str(work_dir)
     if not heavy:
-        return await _run_command_unlocked(cmd, cwd, timeout, env)
+        return await _run_command_unlocked(cmd, resolved_cwd, timeout, env)
     try:
         async with BuildSlot(str(root.parent)):
-            return await _run_command_unlocked(cmd, cwd, timeout, env)
+            return await _run_command_unlocked(cmd, resolved_cwd, timeout, env)
     except TimeoutError as e:
         return ToolResult(False, str(e), 124)
 
@@ -161,9 +167,12 @@ async def start_service(
     yoklanır.
     """
     root = Path(worktree_root).resolve()
-    work_dir = Path(cwd).resolve()
+    cwd_path = Path(cwd)
+    # bkz. run_command: göreli `cwd` worktree_root'a göre çözülür.
+    work_dir = (cwd_path if cwd_path.is_absolute() else root / cwd_path).resolve()
     if not _is_within(work_dir, root):
         return ToolResult(False, "cwd worktree dışı.", 1)
+    resolved_cwd = str(work_dir)
 
     svc_dir = _service_dir(worktree_root, name)
     svc_dir.mkdir(parents=True, exist_ok=True)
@@ -180,7 +189,7 @@ async def start_service(
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            cwd=cwd,
+            cwd=resolved_cwd,
             stdout=log_fh,
             stderr=asyncio.subprocess.STDOUT,
             env={**os.environ, **(env or {})},
@@ -366,7 +375,16 @@ def register_tools() -> None:
                     "type": "object",
                     "properties": {
                         "cmd": {"type": "array", "items": {"type": "string"}},
-                        "cwd": {"type": "string", "description": "Worktree içinde çalışma dizini."},
+                        "cwd": {
+                            "type": "string",
+                            "description": (
+                                "Worktree içindeki çalışma dizininin MUTLAK yolu "
+                                "(ör. '/workspace/worktrees/h1/backend'). HER ZAMAN "
+                                "mutlak yol ver — göreli yol (ör. './src') server "
+                                "process'inin cwd'sine göre çözülür, worktree'ye göre "
+                                "değil, bu yüzden öngörülemez/güvensizdir."
+                            ),
+                        },
                         "timeout": {"type": "integer", "default": 120},
                         "env": {"type": "object", "description": "Ek ortam değişkenleri."},
                         "heavy": {
@@ -394,7 +412,16 @@ def register_tools() -> None:
                     "properties": {
                         "name": {"type": "string"},
                         "cmd": {"type": "array", "items": {"type": "string"}},
-                        "cwd": {"type": "string"},
+                        "cwd": {
+                            "type": "string",
+                            "description": (
+                                "Worktree içindeki çalışma dizininin MUTLAK yolu "
+                                "(ör. '/workspace/worktrees/h1/backend'). HER ZAMAN "
+                                "mutlak yol ver — göreli yol (ör. './src') server "
+                                "process'inin cwd'sine göre çözülür, worktree'ye göre "
+                                "değil, bu yüzden öngörülemez/güvensizdir."
+                            ),
+                        },
                         "env": {"type": "object"},
                         "port": {"type": "integer"},
                         "startup_timeout": {"type": "integer", "default": 30},
