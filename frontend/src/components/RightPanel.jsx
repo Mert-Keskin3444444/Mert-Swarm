@@ -38,6 +38,16 @@ export default function RightPanel({ agentStatus }) {
                     fontFamily:"var(--font-mono)" }} title={a.task}>
                     {a.task.length > 32 ? a.task.slice(0,32)+"…" : a.task}
                   </div>}
+                  {a.sandboxed && (
+                    <div style={{ display:"flex", alignItems:"center", gap:4, marginTop:1 }}
+                      title={a.worktree_root ? `Sandbox kökü: ${a.worktree_root}` : "Sandbox kökü henüz atanmadı"}>
+                      <span style={{ fontSize:10, color:"var(--green)" }}>🔒</span>
+                      <span style={{ fontSize:10, color:"var(--text-dim)", fontFamily:"var(--font-mono)",
+                        overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
+                        {a.worktree_root || "sandbox atanmadı"}
+                      </span>
+                    </div>
+                  )}
                 </div>
               ))
             }
