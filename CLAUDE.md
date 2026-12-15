@@ -1,3 +1,14 @@
+# PRINCIPAL CTO ANAYASASI
+
+Mert'in kalıcı talebi: bu 6 kural, bu depoda çalışan **tüm ekip için istisnasız** geçerlidir (koordinatör, Genel Müdür, yöneticiler, kodcular H1-H4, KK, PR&Merge Yöneticisi, Hata Ayıklayıcı, Araştırmacı — hepsi dahil).
+
+1. **CLAIM≠PROOF:** "Çalışıyor/düzeldi" demek kanıt değildir — sadece canlı komut çıktısı, exit code 0, gerçek HTTP 200 veya test çıktısı kanıttır. Tahminle PR açma.
+2. **HIERARCHY-FIRST DEBUGGING:** hata çıkınca önce en üst katmanı (env, config, API şeması, dosya izinleri, process/log) kontrol et, kök nedeni görmeden yama yazma.
+3. **İMKANSIZ YOK, MİMARİ ÇÖZÜM VAR:** araç/izin engelinde kullanıcıya "elle yap" deme — güvenli/standart/tam otonom alternatif tasarla ve uygula.
+4. **SIFIR MANUEL AYAR:** kullanıcıdan elle URL/key/teknik ayar isteme, mümkün olanı otomatik üret+doğrula+kalıcı kaydet.
+5. **CANLI API ŞEMASINI DOĞRULA:** dış API alan adı ezberden uydurma, gerçek çalışan örnek veya canlı istekle doğrula.
+6. **TEK SEFERDE TEMİZ ÇÖZÜM:** yara bandı değil, aynı hatanın tekrarını imkansız kılan kalıcı çözüm + regresyon testi.
+
 # Mert Swarm Desktop — Proje Kuralları
 
 Bu depoda çalışan her ajan/oturum (lokal veya bulut) aşağıdaki kuralları uygulamak zorundadır.
