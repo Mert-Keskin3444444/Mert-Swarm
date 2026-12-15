@@ -1,0 +1,38 @@
+{
+  "models": [
+    {
+      "id": "qwen3-coder-30b-a3b-awq",
+      "repo": "QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ",
+      "display_name": "Qwen3-Coder-30B-A3B (AWQ)",
+      "quantization": "awq_marlin",
+      "tool_call_parser": "qwen3_coder",
+      "min_vllm_version": "0.10.0",
+      "a40_supported": true,
+      "selectable": true,
+      "role": "primary"
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "repo": "Qwen/Qwen4-35B-A3B",
+      "display_name": "Qwen4-35B-A3B",
+      "quantization": null,
+      "tool_call_parser": null,
+      "min_vllm_version": null,
+      "a40_supported": false,
+      "selectable": false,
+      "role": "future",
+      "badge": "A40 vLLM desteği bekleniyor"
+    },
+    {
+      "id": "qwen2.5-coder-32b-awq",
+      "repo": "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ",
+      "display_name": "Qwen2.5-Coder-32B (AWQ) — emniyet kemeri",
+      "quantization": "awq_marlin",
+      "tool_call_parser": "hermes",
+      "min_vllm_version": null,
+      "a40_supported": true,
+      "selectable": true,
+      "role": "fallback"
+    }
+  ]
+}

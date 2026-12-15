@@ -29,6 +29,7 @@ from backend.agents.roles import AgentRole
 from backend.api import auth
 from backend.api.auth import check_api_key as _check_api_key
 from backend.api.desktop_update import router as desktop_update_router
+from backend.api.models import router as models_router
 from backend.api.project_sync import router as project_sync_router
 from backend.auto_sleep import idle_watcher, touch
 from backend.db.database import init_db
@@ -100,6 +101,8 @@ app.add_middleware(
 app.include_router(desktop_update_router)
 # Yerel klasör köprüsü ("📥 Projeyi PC'ye Kaydet") — bkz. backend/api/project_sync.py.
 app.include_router(project_sync_router)
+# FAZ 4 — model kataloğu/model-switch (Qwen3-Coder-30B-A3B birincil model geçişi).
+app.include_router(models_router)
 
 # React UI statik dosyaları — /workspace/mert-swarm/frontend/dist
 if UI_DIST.exists():
