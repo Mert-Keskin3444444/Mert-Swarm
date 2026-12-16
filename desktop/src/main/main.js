@@ -20,13 +20,18 @@ const { apiKeyFromUrl, backendUrl: urlWithPath, withApiKey, healthUrl } = requir
 // başlatıp günceller. Mert'in talebiyle (daha hızlı algıla/güncelle) eski
 // 10 dakikalık aralık 90 saniyeye indirildi — otonom release pipeline bir
 // sürümü yayınladıktan birkaç dakika içinde açık istemciler de güncellenir.
-const UPDATE_CHECK_INTERVAL_MS = 90 * 1000;
+const UPDATE_CHECK_INTERVAL_MS = 45 * 1000;
 autoUpdater.autoDownload = true;
 autoUpdater.autoInstallOnAppQuit = true;
 autoUpdater.logger = console;
 
+let _updateCheckInFlight = false;
 function checkForUpdatesQuietly() {
-  autoUpdater.checkForUpdates().catch((e) => console.error("[auto-update] kontrol hatası:", e.message));
+  if (_updateCheckInFlight) return;
+  _updateCheckInFlight = true;
+  autoUpdater.checkForUpdates()
+    .catch((e) => console.error("[auto-update] kontrol hatası:", e.message))
+    .finally(() => { _updateCheckInFlight = false; });
 }
 
 // Repo PRIVATE olduğu için electron-updater'ın varsayılan "github" sağlayıcısı
@@ -50,6 +55,10 @@ function configureUpdateFeed(backendUrl) {
   }
 }
 
+autoUpdater.on("download-progress", (p) => {
+  const pct = Math.round(p?.percent || 0);
+  sendLoadingStatus(`Güncelleme indiriliyor… %${pct}`);
+});
 autoUpdater.on("update-downloaded", () => {
   console.log("[auto-update] Yeni sürüm indirildi, uygulama yeniden başlatılıp güncellenecek.");
   autoUpdater.quitAndInstall(true, true);
