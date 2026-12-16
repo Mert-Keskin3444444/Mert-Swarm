@@ -106,11 +106,13 @@ export default function ModelSelector() {
         </div>
       )}
       <div style={{ display: "flex", gap: 8, padding: "10px 16px", overflowX: "auto", alignItems: "flex-start" }}>
-        {models.map(model => (
-          <ModelCard key={model.id} model={model} switching={switching}
-            onSwitch={switchModel} onDeleteCache={handleDeleteCache}
-            cacheError={cacheErrors[model.id]} />
-        ))}
+        {models
+          .filter(model => !String(model.id || model.name || "").includes("2.5"))
+          .map(model => (
+            <ModelCard key={model.id} model={model} switching={switching}
+              onSwitch={switchModel} onDeleteCache={handleDeleteCache}
+              cacheError={cacheErrors[model.id]} />
+          ))}
         <div style={{ display: "flex", flexDirection: "column", gap: 2, marginLeft: "auto",
           alignSelf: "center", fontSize: 10, color: "var(--text-dim)", whiteSpace: "nowrap" }}>
           {diskFreeGb != null && <span>Disk boş: {diskFreeGb} GB</span>}
