@@ -309,78 +309,88 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
         </div>
       )}
 
-      {/* Input */}
+      {/* Modern Claude-stili Composer */}
       <div
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={(e) => { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); }}
         style={{
+          padding:"12px 22px 16px", background:"var(--bg-deep)",
           borderTop: attachments.length ? "none" : "1px solid var(--border)",
-          padding:"14px 18px", display:"flex", gap:10, alignItems:"flex-end",
-          background: dragOver ? "var(--bg-hover)" : "var(--bg-panel)",
-          outline: dragOver ? "2px dashed var(--accent)" : "none",
         }}
       >
         <input ref={fileRef} type="file" multiple accept=".py,.js,.jsx,.ts,.tsx,.json,.md,.txt,.log,.sh,.css,.html,.yml,.yaml"
           style={{ display:"none" }} onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-        <div style={{ display:"flex", flexDirection:"column", gap:6, alignSelf:"flex-end" }}>
-          <button
-            onClick={() => setSwarmMode((v) => !v)}
-            title="Ekip Modu: 12 ajan planla-kodla-test et zinciriyle çalışır"
+        <div style={{
+          maxWidth:860, margin:"0 auto",
+          background: dragOver ? "var(--bg-hover)" : "var(--bg-card)",
+          border: dragOver ? "1.5px dashed var(--accent)" : "1px solid var(--border)",
+          borderRadius:"var(--radius-lg)", padding:"10px 12px 8px",
+          boxShadow:"var(--shadow-md)", display:"flex", flexDirection:"column", gap:8,
+        }}>
+          <textarea value={input} onChange={e=>setInput(e.target.value)}
+            onKeyDown={e=>{ if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();} }}
+            placeholder={connected ? (dragOver ? "Dosyayı buraya bırak…" : "Mert Swarm'a bir görev ver veya dosya sürükle-bırak…") : "Bağlantı bekleniyor…"}
+            rows={2} disabled={!connected||streaming}
             style={{
-              display:"flex", alignItems:"center", justifyContent:"center", gap:5, padding:"6px 10px",
-              borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
-              background: swarmMode ? "var(--accent-soft)" : "var(--bg-hover)",
-              color: swarmMode ? "#fff" : "var(--text-muted)", fontSize:11, fontWeight:600, cursor:"pointer",
-            }}
-          >
-            <Zap size={12}/> {swarmMode ? "Ekip: AÇIK" : "Ekip Modu"}
-          </button>
-          <select value={role} onChange={e=>setRole(e.target.value)} style={{
-            background:"var(--bg-hover)", border:"1px solid var(--border)", color:"var(--text-muted)",
-            borderRadius:"var(--radius-sm)", padding:"8px 10px", fontSize:12, outline:"none",
-            cursor:"pointer", minWidth:110 }}>
-            {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-          </select>
+              width:"100%", background:"transparent", border:"none", boxShadow:"none",
+              color:"var(--text-main)", padding:"4px 6px", fontSize:14,
+              fontFamily:"var(--font-ui)", resize:"none", outline:"none", lineHeight:1.55,
+            }}/>
+          <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, paddingTop:4, borderTop:"1px solid var(--border)" }}>
+            <div style={{ display:"flex", alignItems:"center", gap:6, flexWrap:"wrap" }}>
+              <button onClick={() => fileRef.current?.click()} disabled={!connected||streaming}
+                title="Dosya ekle (kod/log/metin)"
+                style={{
+                  display:"flex", alignItems:"center", gap:5, padding:"5px 9px",
+                  borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
+                  background:"var(--bg-deep)", color:"var(--text-muted)", fontSize:12, cursor:"pointer",
+                }}>
+                <Paperclip size={13}/> Dosya
+              </button>
+              {hasMediaRecorder && (
+                <button onClick={toggleVoice} disabled={!connected||streaming||transcribing}
+                  title={listening ? "Kaydı bitir ve yazıya çevir" : "Sesli komut kaydet (Mikrofon)"}
+                  style={{
+                    display:"flex", alignItems:"center", gap:5, padding:"5px 9px",
+                    borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
+                    background: listening ? "var(--red)" : "var(--bg-deep)",
+                    color: listening ? "#fff" : "var(--text-muted)", fontSize:12, cursor:"pointer",
+                  }}>
+                  {listening ? <><MicOff size={13}/> Durdur</> : <><Mic size={13}/> Ses</>}
+                </button>
+              )}
+              <button
+                onClick={() => setSwarmMode((v) => !v)}
+                title="Ekip Modu: 12 ajan planla-kodla-test et zinciriyle çalışır"
+                style={{
+                  display:"flex", alignItems:"center", gap:5, padding:"5px 10px",
+                  borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
+                  background: swarmMode ? "var(--accent-soft)" : "var(--bg-deep)",
+                  color: swarmMode ? "#fff" : "var(--text-muted)", fontSize:12, fontWeight:600, cursor:"pointer",
+                }}
+              >
+                <Zap size={12}/> {swarmMode ? "Ekip: AÇIK" : "Ekip Modu"}
+              </button>
+              <select value={role} onChange={e=>setRole(e.target.value)} style={{
+                background:"var(--bg-deep)", border:"1px solid var(--border)", color:"var(--text-muted)",
+                borderRadius:"var(--radius-sm)", padding:"5px 8px", fontSize:12, outline:"none", cursor:"pointer",
+              }}>
+                {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
+            </div>
+            <button onClick={send} disabled={(!input.trim()&&attachments.length===0)||!connected||streaming}
+              style={{
+                display:"flex", alignItems:"center", gap:6, padding:"6px 14px",
+                background:"var(--accent-soft)", border:"none", color:"#fff",
+                borderRadius:"var(--radius-sm)", fontSize:12, fontWeight:600, cursor:"pointer",
+                opacity:((!input.trim()&&attachments.length===0)||!connected||streaming)?0.4:1,
+                boxShadow:"var(--shadow-sm)",
+              }}>
+              <Send size={14}/> Gönder
+            </button>
+          </div>
         </div>
-        <textarea value={input} onChange={e=>setInput(e.target.value)}
-          onKeyDown={e=>{ if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();} }}
-          placeholder={connected ? (dragOver ? "Dosyayı buraya bırak…" : "Mesaj yaz veya dosya sürükle-bırak…") : "Bağlantı bekleniyor…"}
-          rows={3} disabled={!connected||streaming}
-          style={{ flex:1, background:"var(--bg-hover)", border:"1px solid var(--border)",
-            color:"var(--text-main)", borderRadius:"var(--radius)", padding:"11px 14px",
-            fontSize:13, fontFamily:"var(--font-ui)", resize:"none", outline:"none", lineHeight:1.5,
-            transition:"border-color 0.15s var(--ease)" }}/>
-        <button onClick={() => fileRef.current?.click()} disabled={!connected||streaming}
-          title="Dosya ekle (kod/log/metin)"
-          style={{
-            background:"var(--bg-hover)", border:"1px solid var(--border)", color:"var(--text-muted)",
-            borderRadius:"50%", width:40, height:40, cursor:"pointer",
-            display:"flex", alignItems:"center", justifyContent:"center", alignSelf:"flex-end",
-          }}>
-          <Paperclip size={16}/>
-        </button>
-        {hasMediaRecorder && (
-          <button onClick={toggleVoice} disabled={!connected||streaming||transcribing}
-            title={listening ? "Kaydı bitir ve yazıya çevir" : "Sesli komut kaydet (Mikrofon)"}
-            style={{
-              background: listening ? "var(--red)" : "var(--bg-hover)",
-              border: "1px solid var(--border)",
-              color: listening ? "#fff" : "var(--text-muted)",
-              borderRadius:"50%", width:40, height:40, cursor:"pointer",
-              display:"flex", alignItems:"center", justifyContent:"center", alignSelf:"flex-end",
-            }}>
-            {listening ? <MicOff size={16}/> : <Mic size={16}/>}
-          </button>
-        )}
-        <button onClick={send} disabled={(!input.trim()&&attachments.length===0)||!connected||streaming}
-          style={{ background:"var(--accent-soft)", border:"none", color:"#fff",
-            borderRadius:"50%", width:40, height:40, cursor:"pointer",
-            display:"flex", alignItems:"center", justifyContent:"center", alignSelf:"flex-end",
-            opacity:((!input.trim()&&attachments.length===0)||!connected||streaming)?0.4:1, boxShadow:"var(--shadow-sm)",
-            transition:"opacity 0.15s var(--ease)" }}>
-          <Send size={16}/>
-        </button>
       </div>
 
       {/* Model Seçici — sohbet kutusunun hemen altında */}
