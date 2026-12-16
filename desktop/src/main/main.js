@@ -140,13 +140,27 @@ function httpGet(url, timeoutMs = 5000) {
  * ana arayüzü aç — vLLM'in kendi hazır/hazırlanıyor rozeti zaten arayüz
  * içinde var (bkz. frontend/src/components/ModelSelector.jsx, useModels.js).
  */
-async function waitForHealth(url, label = "Sunucu kontrol ediliyor") {
-  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+async function waitForHealth(url) {
+  const started = Date.now();
+  const deadline = started + HEALTH_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const result = await checkHealth(url);
-    if (result.ok) return true;
-    const detail = result.statusCode ? `HTTP ${result.statusCode}` : (result.detail || "bağlantı hatası");
-    sendLoadingStatus(`${label}… (son deneme: ${detail})`);
+    if (result.ok) {
+      sendLoadingStatus("✨ Bağlantı kuruldu, arayüz açılıyor…");
+      return true;
+    }
+    const elapsedSec = Math.floor((Date.now() - started) / 1000);
+    let msg;
+    if (elapsedSec < 10) {
+      msg = "⚡ Sunucu konteyneri ayağa kalkıyor…";
+    } else if (elapsedSec < 22) {
+      msg = "🧠 12 Ajan ve çalışma alanı hazırlanıyor…";
+    } else if (elapsedSec < 40) {
+      msg = "🚀 Arayüz bağlantısı kuruluyor, az kaldı…";
+    } else {
+      msg = `⏳ A40 GPU ısınıyor, neredeyse hazır… (${elapsedSec} sn)`;
+    }
+    sendLoadingStatus(msg);
     await new Promise(r => setTimeout(r, 1000));
   }
   return false;
