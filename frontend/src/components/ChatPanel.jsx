@@ -187,10 +187,11 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
 
   return (
     <div style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden", background:"var(--bg-deep)" }}>
-      {/* Üst Başlık & Rapor İndir */}
+      {/* Üst Başlık & Rapor İndir (sürüklenebilir pencere çubuğu) */}
       <div style={{
         display:"flex", alignItems:"center", justifyContent:"space-between",
         padding:"10px 22px", borderBottom:"1px solid var(--border)", background:"var(--bg-panel)",
+        WebkitAppRegion:"drag",
       }}>
         <span style={{ fontSize:13, fontWeight:600, color:"var(--text-main)", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
           {sessionTitle || "Yeni Sohbet"}
@@ -202,6 +203,7 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
             display:"flex", alignItems:"center", gap:6, padding:"5px 10px",
             borderRadius:"var(--radius-sm)", border:"1px solid var(--border)",
             background:"var(--bg-card)", color:"var(--text-muted)", fontSize:11, cursor:"pointer",
+            WebkitAppRegion:"no-drag",
           }}
         >
           <FileDown size={13} /> Rapor İndir (.md)

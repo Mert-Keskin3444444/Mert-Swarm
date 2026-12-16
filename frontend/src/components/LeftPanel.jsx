@@ -56,7 +56,7 @@ export default function LeftPanel({ onNav, activeId, sessions = [], activeSessio
       borderRight:"1px solid var(--border)", display:"flex", flexDirection:"column",
       padding:"12px 8px", gap:4, userSelect:"none" }}>
       <div style={{ display:"flex", alignItems:"center", gap:10, padding:"6px 10px 18px",
-        borderBottom:"1px solid var(--border)", marginBottom:10 }}>
+        borderBottom:"1px solid var(--border)", marginBottom:10, WebkitAppRegion:"drag", cursor:"grab" }}>
         <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
           width:30, height:30, borderRadius:"var(--radius-sm)",
           background:"linear-gradient(135deg, var(--accent-soft), var(--accent))" }}>
