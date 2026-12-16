@@ -14,8 +14,10 @@ from pathlib import Path
 import httpx
 from fastapi import (
     FastAPI,
+    File,
     Header,
     HTTPException,
+    UploadFile,
     WebSocket,
     WebSocketDisconnect,
     status,
@@ -476,6 +478,49 @@ async def evolve_audit(x_api_key: str | None = Header(default=None)):
     from backend.agents.self_evolve import run_self_audit
 
     return await run_self_audit()
+
+
+@app.post("/api/stt")
+async def speech_to_text(
+    audio: UploadFile = File(...),
+    lang: str = "tr",
+    x_api_key: str | None = Header(default=None),
+):
+    """Mikrofondan gelen sesi (webm/wav) A40 üzerinde faster-whisper ile Türkçe metne çevirir."""
+    _check_api_key(x_api_key)
+    touch()
+    import tempfile
+
+    raw = await audio.read()
+    if not raw or len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Geçersiz veya çok büyük ses dosyası (max 15 MB).")
+
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        return {
+            "ok": False,
+            "text": "",
+            "error": "Sunucuda faster-whisper kurulu değil. Windows'ta anında sesli yazmak için Win + H kullanabilirsin.",
+        }
+
+    with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as tmp:
+        tmp.write(raw)
+        tmp_path = tmp.name
+
+    try:
+        def _transcribe() -> str:
+            model = WhisperModel("small", device="auto", compute_type="int8")
+            segments, _ = model.transcribe(tmp_path, language=lang[:2] or "tr")
+            return " ".join(seg.text.strip() for seg in segments).strip()
+
+        text = await asyncio.to_thread(_transcribe)
+        return {"ok": True, "text": text}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "text": "", "error": f"Ses çözümleme hatası: {exc}"}
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
 
 
 @app.get("/api/git/status")

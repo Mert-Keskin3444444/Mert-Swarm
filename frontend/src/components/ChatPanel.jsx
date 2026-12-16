@@ -36,13 +36,15 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
   const [attachments, setAttachments] = useState([]); // [{ name, content }]
   const [dragOver, setDragOver] = useState(false);
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [copiedIdx, setCopiedIdx] = useState(-1);
   const [pinnedIdx, setPinnedIdx] = useState(-1);
   const bottomRef  = useRef(null);
   const prevStream = useRef(false);
-  const recogRef   = useRef(null);
-  const fileRef    = useRef(null);
+  const recorderRef = useRef(null);
+  const chunksRef   = useRef([]);
+  const fileRef     = useRef(null);
 
   async function addFiles(fileList) {
     const items = [];
@@ -84,48 +86,59 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
     }
   }
 
-  const SpeechRecognition = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  const hasMediaRecorder = typeof window !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 
-  function toggleVoice() {
+  async function toggleVoice() {
     setVoiceError("");
-    if (!SpeechRecognition) {
-      setVoiceError("Bu tarayıcı/Electron ortamı sesli tanımayı desteklemiyor.");
+    if (!hasMediaRecorder) {
+      setVoiceError("Mikrofon kaydı desteklenmiyor — Windows'ta Win + H ile sesli yazabilirsin.");
       return;
     }
-    if (listening && recogRef.current) {
-      recogRef.current.stop();
+    if (listening && recorderRef.current) {
+      recorderRef.current.stop();
       setListening(false);
       return;
     }
     try {
-      const recog = new SpeechRecognition();
-      recog.lang = localStorage.getItem("mert_swarm_voice_lang") || "tr-TR";
-      recog.interimResults = true;
-      recog.continuous = false;
-      recog.maxAlternatives = 1;
-      const baseText = input;
-      recog.onresult = (ev) => {
-        let transcript = "";
-        for (let i = 0; i < ev.results.length; i++) {
-          transcript += ev.results[i][0].transcript;
+      const micId = localStorage.getItem("mert_swarm_mic_id") || "";
+      const constraints = micId ? { audio: { deviceId: { exact: micId } } } : { audio: true };
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      chunksRef.current = [];
+      const mr = new MediaRecorder(stream);
+      mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data); };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        if (blob.size < 500) return;
+        setTranscribing(true);
+        try {
+          const key = new URLSearchParams(window.location.search).get("api_key") || localStorage.getItem("mert_swarm_api_key") || "";
+          const lang = (localStorage.getItem("mert_swarm_voice_lang") || "tr-TR").slice(0, 2);
+          const fd = new FormData();
+          fd.append("audio", blob, "voice.webm");
+          const res = await fetch(`/api/stt?lang=${encodeURIComponent(lang)}`, {
+            method: "POST",
+            headers: key ? { "x-api-key": key } : {},
+            body: fd,
+          });
+          const data = await res.json();
+          if (data.ok && data.text) {
+            setInput((prev) => (prev ? `${prev} ${data.text}` : data.text));
+          } else {
+            setVoiceError(data.error || "Ses metne çevrilemedi (Win + H ile anında sesli yazabilirsin).");
+          }
+        } catch {
+          setVoiceError("Ses sunucuya gönderilemedi (Win + H ile anında sesli yazabilirsin).");
+        } finally {
+          setTranscribing(false);
         }
-        if (transcript) setInput(baseText ? `${baseText} ${transcript}` : transcript);
       };
-      recog.onerror = (ev) => {
-        setListening(false);
-        setVoiceError(
-          ev.error === "not-allowed"
-            ? "Mikrofon izni reddedildi — Ayarlar > Ses & Mikrofon'dan kontrol et."
-            : `Mikrofon hatası: ${ev.error || "bilinmeyen"}`
-        );
-      };
-      recog.onend = () => setListening(false);
-      recogRef.current = recog;
+      recorderRef.current = mr;
+      mr.start();
       setListening(true);
-      recog.start();
     } catch {
       setListening(false);
-      setVoiceError("Mikrofon başlatılamadı — Ayarlar > Ses & Mikrofon'dan test et.");
+      setVoiceError("Mikrofon izni verilmedi veya cihaz seçilemedi — Ayarlar > Ses & Mikrofon'dan test et.");
     }
   }
 
@@ -253,15 +266,20 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
       </div>
 
       {/* Canlı Mikrofon Durum Çubuğu */}
-      {(listening || voiceError) && (
+      {(listening || transcribing || voiceError) && (
         <div style={{
           display:"flex", alignItems:"center", justifyContent:"space-between",
-          padding:"6px 18px", background: listening ? "rgba(239, 68, 68, 0.14)" : "rgba(245, 158, 11, 0.14)",
+          padding:"6px 18px",
+          background: listening ? "rgba(239, 68, 68, 0.14)" : transcribing ? "rgba(99, 102, 241, 0.16)" : "rgba(245, 158, 11, 0.14)",
           borderTop:"1px solid var(--border)", fontSize:12,
-          color: listening ? "var(--red)" : "var(--yellow)",
+          color: listening ? "var(--red)" : transcribing ? "var(--accent)" : "var(--yellow)",
         }}>
           <span>
-            {listening ? "🎙️ Dinliyorum… Konuşabilirsin (bitirmek için mikrofona tekrar bas)" : `⚠ ${voiceError}`}
+            {listening
+              ? "🎙️ Kaydediliyor… Konuşabilirsin (bitirip yazıya çevirmek için mikrofona tekrar bas)"
+              : transcribing
+                ? "✨ Ses metne çevriliyor…"
+                : `⚠ ${voiceError}`}
           </span>
           {voiceError && (
             <button onClick={() => setVoiceError("")} style={{
@@ -342,9 +360,9 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
           }}>
           <Paperclip size={16}/>
         </button>
-        {SpeechRecognition && (
-          <button onClick={toggleVoice} disabled={!connected||streaming}
-            title={listening ? "Dinlemeyi durdur" : "Türkçe sesli komut"}
+        {hasMediaRecorder && (
+          <button onClick={toggleVoice} disabled={!connected||streaming||transcribing}
+            title={listening ? "Kaydı bitir ve yazıya çevir" : "Sesli komut kaydet (Mikrofon)"}
             style={{
               background: listening ? "var(--red)" : "var(--bg-hover)",
               border: "1px solid var(--border)",
