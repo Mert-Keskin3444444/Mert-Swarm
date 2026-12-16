@@ -38,9 +38,6 @@ stage() {
 }
 stage "baslat.sh başladı"
 
-# Kullanıcının talebi: kullanılmayan Qwen2.5-Coder yedeğini diskten temizle (~20GB boş alan)
-rm -rf /workspace/llm/Qwen2.5-Coder-32B-Instruct-AWQ 2>/dev/null || true
-
 # -1. .env EN BAŞTA okunur (model seçimi vb.) ki hem vLLM supervisor'a doğru
 #     LLM_MODEL ulaşsın, hem de hemen aşağıdaki model-ağırlığı page-cache
 #     ısıtma adımı hangi MODEL_DIR'i okuyacağını bilsin. (Adım 3b'deki eski

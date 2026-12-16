@@ -33,6 +33,9 @@ set -euo pipefail
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 export VLLM_TORCH_COMPILE_LEVEL="${VLLM_TORCH_COMPILE_LEVEL:-0}"
 export VLLM_LOGGING_LEVEL="${VLLM_LOGGING_LEVEL:-WARNING}"
+export PYTHONDONTWRITEBYTECODE=1
+export VLLM_NO_USAGE_STATS=1
+export DO_NOT_TRACK=1
 
 # Soğuk başlangıç profiling (Mert'in talebi): bu script kendi alt-süreci
 # olarak çalıştığı için baslat.sh'ın PROFILE_LOG/stage() fonksiyonunu
