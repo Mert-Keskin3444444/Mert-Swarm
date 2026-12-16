@@ -145,20 +145,20 @@ async function waitForHealth(url) {
   const deadline = started + HEALTH_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const result = await checkHealth(url);
-    if (result.ok) {
-      sendLoadingStatus("✨ Bağlantı kuruldu, arayüz açılıyor…");
+    if (result.ok && result.body && result.body.vllm_ready === true) {
+      sendLoadingStatus("✨ vLLM + 12 Ajan %100 hazır, arayüz açılıyor…");
       return true;
     }
     const elapsedSec = Math.floor((Date.now() - started) / 1000);
     let msg;
-    if (elapsedSec < 10) {
+    if (result.ok) {
+      msg = `🔥 Sunucu hazır — Qwen3-Coder A40 GPU'ya yükleniyor… (${elapsedSec} sn)`;
+    } else if (elapsedSec < 12) {
       msg = "⚡ Sunucu konteyneri ayağa kalkıyor…";
-    } else if (elapsedSec < 22) {
+    } else if (elapsedSec < 25) {
       msg = "🧠 12 Ajan ve çalışma alanı hazırlanıyor…";
-    } else if (elapsedSec < 40) {
-      msg = "🚀 Arayüz bağlantısı kuruluyor, az kaldı…";
     } else {
-      msg = `⏳ A40 GPU ısınıyor, neredeyse hazır… (${elapsedSec} sn)`;
+      msg = `🚀 Sunucu başlatılıyor, az kaldı… (${elapsedSec} sn)`;
     }
     sendLoadingStatus(msg);
     await new Promise(r => setTimeout(r, 1000));
