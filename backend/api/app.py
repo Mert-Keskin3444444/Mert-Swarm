@@ -353,6 +353,64 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
         return
     await websocket.accept()
     _ws_clients.append(websocket)
+    chat_tasks: set[asyncio.Task] = set()
+
+    async def _handle_ws_chat(role: AgentRole, user_message: str) -> None:
+        await websocket.send_json({"type": "stream_start", "role": role.value})
+        full = ""
+        try:
+            try:
+                async for chunk in engine.stream_dispatch(role, user_message):
+                    full += chunk
+                    await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+            except Exception as exc:
+                if not full and not _vllm_ready and _is_vllm_connect_error(exc):
+                    wait_notice = "⏳ vLLM GPU'ya yükleniyor — hazır olduğu an yanıtın otomatik gelecek...\n\n"
+                    await websocket.send_json({"type": "stream_chunk", "chunk": wait_notice})
+                    ready = await _wait_for_vllm_ready(timeout_sec=180.0)
+                    if not ready:
+                        raise RuntimeError("vLLM 3 dakika içinde hazır olmadı, lütfen tekrar deneyin.") from exc
+                    async for chunk in engine.stream_dispatch(role, user_message):
+                        full += chunk
+                        await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
+                else:
+                    raise
+        except TimeoutError:
+            with contextlib.suppress(Exception):
+                await websocket.send_json({
+                    "type": "error",
+                    "message": "İşlem zaman aşımına uğradı, tekrar deneyin.",
+                })
+                await websocket.send_json({"type": "stream_end", "full": full})
+            return
+        except DelegationCycleError as exc:
+            with contextlib.suppress(Exception):
+                await websocket.send_json({
+                    "type": "error",
+                    "message": f"Delegasyon döngüsü tespit edildi: {exc}",
+                })
+                await websocket.send_json({"type": "stream_end", "full": full})
+            return
+        except MaxToolIterationsError as exc:
+            with contextlib.suppress(Exception):
+                await websocket.send_json({
+                    "type": "error",
+                    "message": f"Görev tamamlanamadı: {exc}",
+                })
+                await websocket.send_json({"type": "stream_end", "full": full})
+            return
+        except Exception as exc:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                await websocket.send_json({
+                    "type": "error",
+                    "message": f"Beklenmeyen hata: {exc}",
+                })
+                await websocket.send_json({"type": "stream_end", "full": full})
+            return
+        with contextlib.suppress(Exception):
+            await websocket.send_json({"type": "stream_end", "full": full})
+            await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
+
     try:
         if engine:
             await websocket.send_json({
@@ -372,60 +430,11 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                     role = AgentRole(msg.get("role", "koordinator"))
                 except ValueError:
                     role = AgentRole.COORDINATOR
-                await websocket.send_json({"type": "stream_start", "role": role.value})
-                full = ""
-                try:
-                    try:
-                        async for chunk in engine.stream_dispatch(role, msg["message"]):
-                            full += chunk
-                            await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
-                    except Exception as exc:
-                        if not full and not _vllm_ready and _is_vllm_connect_error(exc):
-                            wait_notice = "⏳ vLLM GPU'ya yükleniyor — hazır olduğu an yanıtın otomatik gelecek...\n\n"
-                            await websocket.send_json({"type": "stream_chunk", "chunk": wait_notice})
-                            ready = await _wait_for_vllm_ready(timeout_sec=180.0)
-                            if not ready:
-                                raise RuntimeError("vLLM 3 dakika içinde hazır olmadı, lütfen tekrar deneyin.") from exc
-                            async for chunk in engine.stream_dispatch(role, msg["message"]):
-                                full += chunk
-                                await websocket.send_json({"type": "stream_chunk", "chunk": chunk})
-                        else:
-                            raise
-                except TimeoutError:
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": "İşlem zaman aşımına uğradı, tekrar deneyin.",
-                    })
-                    await websocket.send_json({"type": "stream_end", "full": full})
-                    continue
-                except DelegationCycleError as exc:
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": f"Delegasyon döngüsü tespit edildi: {exc}",
-                    })
-                    await websocket.send_json({"type": "stream_end", "full": full})
-                    continue
-                except MaxToolIterationsError as exc:
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": f"Görev tamamlanamadı: {exc}",
-                    })
-                    await websocket.send_json({"type": "stream_end", "full": full})
-                    continue
-                except Exception as exc:  # noqa: BLE001 - istemciyi sonsuza kadar "Yanıt üretiliyor..."da bırakmamak için
-                    # Beklenmeyen bir motor/vLLM hatası: istemcinin streaming durumunda
-                    # kilitli kalmaması için her zaman bir error + stream_end çifti
-                    # gönderilir (bkz. frontend useSwarm.js — stream_end olmadan
-                    # "streaming" hiç False olmuyor ve sohbet kutusu kalıcı olarak
-                    # kilitleniyordu).
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": f"Beklenmeyen hata: {exc}",
-                    })
-                    await websocket.send_json({"type": "stream_end", "full": full})
-                    continue
-                await websocket.send_json({"type": "stream_end", "full": full})
-                await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
+                # Deadlock çözümü: chat akışını ayrı task'ta çalıştır ki receive_text()
+                # döngüsü bloklanmasın ve masaüstünden gelen `local_exec_result` anında işlensin!
+                task = asyncio.create_task(_handle_ws_chat(role, msg["message"]))
+                chat_tasks.add(task)
+                task.add_done_callback(chat_tasks.discard)
             elif msg.get("type") == "reset":
                 role_str = msg.get("role")
                 if role_str:
@@ -442,14 +451,12 @@ async def websocket_endpoint(websocket: WebSocket, api_key: str | None = None):
                 await websocket.send_json({"type": "reset_done", "reset": reset_target})
                 await broadcast({"type": "status_update", "data": engine.get_status_snapshot()})
             elif msg.get("type") == "local_exec_result":
-                # Masaüstü istemcinin local_exec_tools.local_fs_*/local_run_command
-                # isteklerine verdiği yanıt — korelasyon id'siyle bekleyen tool-call'a
-                # iletilir (bkz. local_exec_tools.resolve_result). Client'a bir
-                # yanıt gönderilmez, sadece bekleyen Future çözülür.
                 local_exec_tools.resolve_result(msg)
     except WebSocketDisconnect:
         pass
     finally:
+        for t in list(chat_tasks):
+            t.cancel()
         if websocket in _ws_clients:
             _ws_clients.remove(websocket)
         if not _ws_clients:
