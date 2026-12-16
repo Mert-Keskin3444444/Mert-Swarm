@@ -36,6 +36,7 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
   const [attachments, setAttachments] = useState([]); // [{ name, content }]
   const [dragOver, setDragOver] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
   const [copiedIdx, setCopiedIdx] = useState(-1);
   const [pinnedIdx, setPinnedIdx] = useState(-1);
   const bottomRef  = useRef(null);
@@ -86,25 +87,46 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
   const SpeechRecognition = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
 
   function toggleVoice() {
-    if (!SpeechRecognition) return;
+    setVoiceError("");
+    if (!SpeechRecognition) {
+      setVoiceError("Bu tarayıcı/Electron ortamı sesli tanımayı desteklemiyor.");
+      return;
+    }
     if (listening && recogRef.current) {
       recogRef.current.stop();
       setListening(false);
       return;
     }
-    const recog = new SpeechRecognition();
-    recog.lang = "tr-TR";
-    recog.interimResults = false;
-    recog.maxAlternatives = 1;
-    recog.onresult = (ev) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript || "";
-      if (transcript) setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-    };
-    recog.onerror = () => setListening(false);
-    recog.onend = () => setListening(false);
-    recogRef.current = recog;
-    setListening(true);
-    recog.start();
+    try {
+      const recog = new SpeechRecognition();
+      recog.lang = localStorage.getItem("mert_swarm_voice_lang") || "tr-TR";
+      recog.interimResults = true;
+      recog.continuous = false;
+      recog.maxAlternatives = 1;
+      const baseText = input;
+      recog.onresult = (ev) => {
+        let transcript = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          transcript += ev.results[i][0].transcript;
+        }
+        if (transcript) setInput(baseText ? `${baseText} ${transcript}` : transcript);
+      };
+      recog.onerror = (ev) => {
+        setListening(false);
+        setVoiceError(
+          ev.error === "not-allowed"
+            ? "Mikrofon izni reddedildi — Ayarlar > Ses & Mikrofon'dan kontrol et."
+            : `Mikrofon hatası: ${ev.error || "bilinmeyen"}`
+        );
+      };
+      recog.onend = () => setListening(false);
+      recogRef.current = recog;
+      setListening(true);
+      recog.start();
+    } catch {
+      setListening(false);
+      setVoiceError("Mikrofon başlatılamadı — Ayarlar > Ses & Mikrofon'dan test et.");
+    }
   }
 
   function exportMarkdown() {
@@ -229,6 +251,25 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
         )}
         <div ref={bottomRef}/>
       </div>
+
+      {/* Canlı Mikrofon Durum Çubuğu */}
+      {(listening || voiceError) && (
+        <div style={{
+          display:"flex", alignItems:"center", justifyContent:"space-between",
+          padding:"6px 18px", background: listening ? "rgba(239, 68, 68, 0.14)" : "rgba(245, 158, 11, 0.14)",
+          borderTop:"1px solid var(--border)", fontSize:12,
+          color: listening ? "var(--red)" : "var(--yellow)",
+        }}>
+          <span>
+            {listening ? "🎙️ Dinliyorum… Konuşabilirsin (bitirmek için mikrofona tekrar bas)" : `⚠ ${voiceError}`}
+          </span>
+          {voiceError && (
+            <button onClick={() => setVoiceError("")} style={{
+              border:"none", background:"transparent", color:"inherit", cursor:"pointer", fontSize:11,
+            }}>Kapat</button>
+          )}
+        </div>
+      )}
 
       {/* Ekli Dosyalar */}
       {attachments.length > 0 && (
