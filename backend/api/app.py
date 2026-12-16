@@ -14,7 +14,6 @@ from pathlib import Path
 import httpx
 from fastapi import (
     FastAPI,
-    File,
     Header,
     HTTPException,
     UploadFile,
@@ -482,7 +481,7 @@ async def evolve_audit(x_api_key: str | None = Header(default=None)):
 
 @app.post("/api/stt")
 async def speech_to_text(
-    audio: UploadFile = File(...),
+    audio: UploadFile,
     lang: str = "tr",
     x_api_key: str | None = Header(default=None),
 ):
