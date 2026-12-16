@@ -54,7 +54,7 @@ vllm_stage "start_vllm_a40.sh başladı"
 MODEL="${LLM_MODEL:-QuantTrio/Qwen3-Coder-30B-A3B-Instruct-AWQ}"
 MODEL_DIR="/workspace/llm/$(basename $MODEL)"
 PORT=8000
-MAX_SEQS="${VLLM_MAX_SEQS:-16}"
+MAX_SEQS="${VLLM_MAX_SEQS:-8}"
 QUANTIZATION="${VLLM_QUANTIZATION:-awq_marlin}"
 MAX_MODEL_LEN="${VLLM_MAX_MODEL_LEN:-32768}"
 TOOL_CALL_PARSER="${VLLM_TOOL_CALL_PARSER:-qwen3_coder}"
@@ -205,6 +205,7 @@ exec "$PYTHON_BIN" -m vllm.entrypoints.openai.api_server \
   --enable-auto-tool-choice \
   --tool-call-parser "$TOOL_CALL_PARSER" \
   --enforce-eager \
+  --enable-prefix-caching \
   --disable-log-stats \
   --gpu-memory-utilization 0.90 \
   "${LOAD_FORMAT_ARGS[@]}" \
