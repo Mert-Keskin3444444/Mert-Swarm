@@ -107,7 +107,7 @@ export default function ModelSelector() {
       )}
       <div style={{ display: "flex", gap: 8, padding: "10px 16px", overflowX: "auto", alignItems: "flex-start" }}>
         {models
-          .filter(model => !String(model.id || model.name || "").includes("2.5"))
+          .filter(model => model.active || String(model.id || model.name || "").toLowerCase().includes("qwen3"))
           .map(model => (
             <ModelCard key={model.id} model={model} switching={switching}
               onSwitch={switchModel} onDeleteCache={handleDeleteCache}
