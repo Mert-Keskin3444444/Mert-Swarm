@@ -282,7 +282,7 @@ ${de.content}
 
 `),A=new Blob([`# ${n||"Mert Swarm Sohbeti"}
 
-${E}`],{type:"text/markdown;charset=utf-8"}),W=URL.createObjectURL(A),te=document.createElement("a");te.href=W,te.download=`mert-swarm-${Date.now()}.md`,te.click(),URL.revokeObjectURL(W)}w.useEffect(()=>{if(!i&&ht.current&&l){const E=ci.find(A=>A.value===x);v(A=>[...A,{role:"assistant",content:l,agent:(E==null?void 0:E.label)||x}])}ht.current=i},[i,l,x]),w.useEffect(()=>{var E;(E=Ne.current)==null||E.scrollIntoView({behavior:"smooth"})},[y,l]);const ve=()=>{if(!h.trim()&&c.length===0||!o)return;let E=h.trim(),A=E;if(c.length>0){const W=c.map(te=>`
+${E}`],{type:"text/markdown;charset=utf-8"}),W=URL.createObjectURL(A),te=document.createElement("a");te.href=W,te.download=`mert-swarm-${Date.now()}.md`,te.click(),URL.revokeObjectURL(W)}w.useEffect(()=>{if(!i&&ht.current&&l){const E=ci.find(A=>A.value===x);v(A=>[...A,{role:"assistant",content:l,agent:(E==null?void 0:E.label)||x}])}ht.current=i},[i,l,x]),w.useEffect(()=>{var E;(E=Ne.current)==null||E.scrollIntoView({behavior:i?"auto":"smooth"})},[y,l,i]);const ve=()=>{if(!h.trim()&&c.length===0||!o)return;let E=h.trim(),A=E;if(c.length>0){const W=c.map(te=>`
 
 [DOSYA: ${te.name}]
 \`\`\`

@@ -161,7 +161,9 @@ export default function ChatPanel({ messages: propMessages, onMessagesChange, se
     prevStream.current = streaming;
   }, [streaming, streamBuffer, role]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior:"smooth" }); }, [messages, streamBuffer]);
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: streaming ? "auto" : "smooth" });
+  }, [messages, streamBuffer, streaming]);
 
   const send = () => {
     if ((!input.trim() && attachments.length === 0) || !connected) return;
